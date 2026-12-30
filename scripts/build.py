@@ -7,8 +7,8 @@ Builds the website data. The site itself (index.html / style.css / app.js) is st
   python scripts/build.py --xlsx FILE --days 252  build past sessions from Daily_Market_Monitor.xlsx
   (publish.py calls update() with that workbook every time the PC script runs)
 
-Published per day: changes (1D/1W/1M/1Y), z-scores, sector and cross-asset trends, ETF net flows, Fed liquidity,
-takeaways. Price levels are kept for the latest session only (data/latest.js); raw price history is never written.
+Published per day: changes (1D/1W/1M/1Y), z-scores, risk appetite, sector trends, ETF net flows, theme money, Fed
+liquidity, takeaways. data/history.js holds the lines of the charts (ratios and correlations only). Price levels are kept for the latest session only (data/latest.js); raw price history is never written.
 HY and IG spreads stay in the Excel file only: ICE BofA data may not be republished.
 """
 import argparse, json, math, os, re, sys
@@ -18,17 +18,19 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+import flow as fl_
 import monitor as m
+import themes as th
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA, DAYS, NOTES = ROOT / "data", ROOT / "data" / "days", ROOT / "notes"
 REBUILD = 6                                                     # sessions re-checked on every run (late yields, revisions)
 
-GROUPS = {"주식": ["SPX", "NASDAQ", "SOX", "SX5E", "NIKKEI", "TAIEX"],
-          "미국채 금리": ["UST2Y", "UST5Y", "UST10Y", "UST30Y"],
-          "환율": ["DXY", "USDKRW", "USDJPY", "EURUSD"],
-          "원자재": ["WTI", "GOLD", "SILVER", "COPPER"],
-          "투자심리": ["FEAR_GREED"]}
+GROUPS = {"Equities": ["NASDAQ", "SPX", "SOX", "SX5E", "NIKKEI", "TAIEX"],
+          "Commodities": ["WTI", "GOLD", "SILVER", "COPPER"],
+          "US Treasuries": ["UST2Y", "UST5Y", "UST10Y", "UST30Y"],
+          "FX": ["DXY", "USDKRW", "USDJPY", "EURUSD"],
+          "Sentiment": ["FEAR_GREED"]}
 LIQ = {"NET": "순유동성", "FED_ASSETS": "연준 자산", "TGA": "재무부 계좌 (TGA)", "RRP": "역레포 (RRP)"}
 LABEL = m.KO
 UNIT = lambda c: "bp" if c.startswith("UST") else "pt" if c == "FEAR_GREED" else "%"
@@ -51,7 +53,7 @@ def change(s, col, ref):
 def session(df, d):
     """everything the site shows for US session d, using only data up to d"""
     df = df[df.index <= d]
-    s0, head, lines, tags, B, regime = m.brief(df)
+    s0, head, lines, tags, B = m.brief(df)
     assets, last = [], {}
     for g, cols in GROUPS.items():
         for c in cols:
@@ -69,18 +71,49 @@ def session(df, d):
     tr = lambda x: dict(w1=num(x["w1"], 6), m1=num(x["m1"], 6), m3=num(x["m3"], 6), st=x["st"], nx=x["nxt"], run=min(x["run"], m.CONFIRM - 1),
                         pv=x["prev"] if x["since"] < m.W1 and x["prev"] != x["st"] else 0)
     fl = lambda x: dict(f1w=num(x["f1w"], 0), f1m=num(x["f1m"], 0), fpc=num(x["fpc"]))
-    sectors = [dict(t=x["t"], n=m.SEC_KO[x["t"]], d1=num(x["r1"]), **tr(x), was=x["was"] and [num(v) for v in x["was"]], **fl(x))
+    sectors = [dict(t=x["t"], n=m.SEC_KO[x["t"]], d1=num(x["r1"]), **tr(x), **fl(x))
                for x in B["sec"] if x["t"] in m.SECTORS and x["st"]]
     funds = [dict(t=x["t"], n={"SPY": "S&P 500", "GLD": "금"}[x["t"]], **fl(x)) for x in B["sec"] if x["t"] not in m.SECTORS and x["f1m"] is not None]
     fdate = max((x["fdate"] for x in B["sec"] if x["fdate"] is not None and x["t"] in m.SECTORS), default=None)
-    pairs = [dict(n=n, **tr(x)) for n, x in B["rot"].items()]
     liq = [dict(id=x["id"], n=LIQ[x["id"]], good=x["good"], v=num(x["last"], 1), w1=num(x["w1"], 1), m1=num(x["m1"], 1), m3=num(x["m3"], 1),
                 d=f"{x['date']:%Y-%m-%d}") for x in B["liq"]]
     fg = next((num(df["FEAR_GREED"].dropna().iloc[-1], 0) for a in assets if a["id"] == "FEAR_GREED"), None)
     day = dict(date=f"{s0:%Y-%m-%d}", head=list(head), lines=[list(x) for x in lines], tags=tags, sectors=sectors, funds=funds,
-               fdate=fdate and f"{fdate:%Y-%m-%d}", pairs=pairs, liq=liq, assets=assets, fg=fg,
-               regimes=[dict(n=n, v=[num(v, 2) for v in vals]) for n, vals in regime])
+               fdate=fdate and f"{fdate:%Y-%m-%d}", liq=liq, assets=assets, fg=fg)
     return day, last, (s0, head, lines)
+
+
+def complete(day, rows, F, old, G=None):
+    """adds the big flow and the themes (or keeps what the site already has when a download failed), then orders the takeaways"""
+    tr = lambda x: dict(st=x["st"], nx=x["nxt"], run=min(x["run"], m.CONFIRM - 1), pv=x["prev"] if x["since"] < m.W1 and x["prev"] != x["st"] else 0)
+    lines, tags = dict(day["lines"]), day["tags"]
+    if F:
+        day["risk"] = {**tr(F["risk"]), "parts": [dict(id=p["id"], n=fl_.PARTS[p["id"]], **{k: num(p[k], 6) for k in ("w1", "m1", "m3")}, **tr(p)) for p in F["parts"]],
+                       "hedge": {k: dict(v=num(x["v"], 2), st=x["st"]) for k, x in F["hedge"].items()}, "say": [list(x) for x in fl_.lines(F)]}
+    elif old.get("risk"):
+        day["risk"] = old["risk"]
+    if day.get("risk"):
+        lines.update(dict(day["risk"]["say"]))
+        tags = [f"위험선호 {m.TREND[day['risk']['st']]}"] + tags
+    if G is not None:
+        day["regime"] = dict(st=int(G.st), sum=int(G["sum"]), days=int(G.days), nx=int(G.raw) if G.raw != G.st else None, run=int(G.run), odds=list(fl_.ODDS[int(G["sum"])]), ma=int(G.ma), fg=int(G.fg), vx=int(G.vx), x20=bool(G.e20 > G.e60),
+                             p60=bool(G.c > G.e60), fgv=num(G.FEAR_GREED, 1), vxv=num(G.VIX, 2))
+    elif old.get("regime"):
+        day["regime"] = old["regime"]
+    if day.get("regime"):
+        g, sg = day["regime"], lambda v: f"{v:+d}" if v else "0"
+        lines["국면"] = f"{fl_.REGIME[g['st']]} {g['days']}일째, 합계 {sg(g['sum'])}점 (이평선 {sg(g['ma'])}, 공포탐욕 {sg(g['fg'])}, VIX {sg(g['vx'])})" \
+            + (f". {fl_.REGIME[g['nx']]}{'로' if g['nx'] else '으로'} 바뀌는 중 {g['run']}/3일" if g.get("nx") is not None else "")
+        tags = [fl_.REGIME[g["st"]]] + tags
+    day["themes"] = [{**r, **{k: num(r[k], 6) for k in ("d1", "w1", "m1")}} for r in rows] or old.get("themes", [])
+    if day["themes"]:
+        sig, t = th.signals(day["themes"]), day["themes"][0]
+        lines["테마"] = ", ".join(f"{r['n']} {r['x']:.1f}배({'첫날' if r['day'] == 1 else str(r['day']) + '일째'}{', 과열' if r['hot'] else ''})" for r in sig[:3]) + "에 자금 몰림" if sig \
+            else f"뚜렷하게 몰린 테마 없음. 거래대금 1위는 {t['n']} {t['x']:.1f}배 (SPY 대비 {m.pc(t['d1'])})"
+        tags = [f"{r['n']} {r['x']:.1f}배" for r in sig[:2]] + tags
+    heads = {"국면": "Regime", "큰 흐름": "Big Flow", "섹터": "Sectors", "ETF 자금": "ETF Flows", "테마": "Themes", "주가 하락 때": "Hedges", "지난밤": "Last Night"}
+    day["lines"] = [[h, lines[k]] for k, h in heads.items() if k in lines]
+    return {**day, "tags": tags}
 
 
 def filled(x):
@@ -110,8 +143,8 @@ def save_day(days, day, live):
     """never replaces a day with a less complete version of itself; returns True if the session is new"""
     old = days.get(day["date"])
     if old:
-        size = lambda d: sum(filled(d.get(k, [])) for k in ("assets", "sectors", "funds", "pairs", "liq"))
-        if "head" in old and size(day) < size(old):
+        size = lambda d: sum(filled(d.get(k, [])) for k in ("assets", "sectors", "funds", "liq", "risk", "themes", "regime"))
+        if "risk" in old and size(day) < size(old):
             return False
         live = old["live"]
     days[day["date"]] = {**day, "live": live}
@@ -193,7 +226,7 @@ def telegram(brief_out):
     s0, head, lines = brief_out
     esc = lambda x: str(x).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = (f"📊 <b>{s0.month}월 {s0.day}일({'월화수목금토일'[s0.dayofweek]}) 미국장: {esc(head[0])}</b>\n{esc(head[1])}\n\n"
-            + "\n\n".join(f"<b>{esc(b)}</b>\n" + "\n".join(esc(r) for r in rows) for b, rows in lines))
+            + "\n\n".join(f"<b>{esc(b)}</b>\n{esc(r)}" for b, r in lines))
     if os.environ.get("SITE_URL"):
         text += f"\n\n{os.environ['SITE_URL']}#/{s0:%Y-%m-%d}"
     api = f"https://api.telegram.org/bot{tok}"
@@ -227,9 +260,28 @@ def update(xlsx=None, n=REBUILD):
     n = max(n, 1, (us > max(days)).sum() if days else 0)        # also every session since the last update
     todo = us[max(0, len(us) - n):]
     today = pd.Timestamp.now(tz=m.ET).tz_localize(None).normalize()
+    try:
+        T = th.by_day(todo)
+    except Exception as e:                                      # the rest of the site must not wait for the themes
+        T = {}
+        print(f"  ⚠ themes: {str(e)[:100]}")
+    G = fl_.regime(df)
+    try:
+        H = fl_.history(fl_.fetch(us[-1]))
+        h = H[H.index <= us[-1]].iloc[-fl_.KEEP:]
+        js(DATA / "history.js", "MM.hist", dict(d=[f"{d:%Y-%m-%d}" for d in h.index], st=[int(x) for x in fl_.states(H["risk"]).reindex(h.index)],
+                                                **{k: [num(v, 2 if k in fl_.HEDGE else 3) for v in h[k]] for k in h},
+                                                rg=[None if pd.isna(v) else int(v) for v in G["sum"].reindex(h.index)],
+                                                rs=[None if pd.isna(v) else int(v) for v in G["st"].reindex(h.index)],
+                                                ndx=[num(v) for v in (df["QQQ"] / df["QQQ"].dropna().iloc[-1]).reindex(h.index)]))
+    except Exception as e:
+        H = None
+        print(f"  ⚠ big flow: {str(e)[:100]}")
     fresh = lambda d: len(pd.bdate_range(d, today)) <= 2        # last session, or the one before it (weekends don't count)
     for d in todo:
         day, last, out = session(df, d)
+        day = complete(day, T.get(d) or [], fl_.at(H, d) if H is not None else None, days.get(day["date"], {}), G.loc[d] if d in G.index else None)
+        out = (out[0], out[1], day["lines"])
         new = save_day(days, day, live=d == us[-1] and fresh(d))   # else "reconstructed"
     p, now = DATA / "latest.js", dict(date=day["date"], last=last)
     old = read(p) if p.exists() else {}

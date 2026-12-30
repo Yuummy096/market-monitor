@@ -1,6 +1,6 @@
-/* Static viewer. Data files call MM.index / MM.latest / MM.notes / MM.month, so no server or build step is needed. */
-const MM = { idx: [], lat: null, nts: [], days: {},
-  index: x => (MM.idx = x), latest: x => (MM.lat = x), notes: x => (MM.nts = x), month: x => x.forEach(d => (MM.days[d.date] = d)) };
+/* Static viewer. Data files call MM.index / MM.latest / MM.notes / MM.hist / MM.month, so no server or build step is needed. */
+const MM = { idx: [], lat: null, nts: [], days: {}, his: null,
+  hist: x => (MM.his = x), index: x => (MM.idx = x), latest: x => (MM.lat = x), notes: x => (MM.nts = x), month: x => x.forEach(d => (MM.days[d.date] = d)) };
 const $ = s => document.querySelector(s), main = $("#main");
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const stamp = Math.floor(Date.now() / 3e5);                       // re-check the data files every 5 minutes
@@ -32,127 +32,175 @@ const TREND = { 1: "강세", 2: "회복", 3: "둔화", 4: "약세" }, to = k => 
 const state = x => !x.st ? '<td class="st">–</td>' : `<td class="st"><span class="badge s${x.st}">${TREND[x.st]}</span>${
   x.nx ? `<span class="move">${to(x.nx)} 바뀌는 중 <span class="nb">${x.run}/5일</span></span>` : x.pv ? `<span class="move mute">이전 ${TREND[x.pv]}</span>` : ""}</td>`;
 
-/* ------------------------------------------------------------ sector map: x = 3M, y = 1M strength vs SPY */
-let mapDay = null;
-function drawMap() {
-  const box = $("#map");
-  if (!box || !mapDay) return;
-  const W = Math.round(box.clientWidth), H = Math.round(Math.min(W, 430)), m = { l: 6, r: 6, t: 6, b: 40 };
-  const S = mapDay.sectors.filter(s => s.m3 != null), all = S.flatMap(s => [[s.m3, s.m1], s.was || [s.m3, s.m1]]);
-  const lx = Math.max(.02, ...all.map(p => Math.abs(p[0]))) * 1.2, ly = Math.max(.01, ...all.map(p => Math.abs(p[1]))) * 1.18;
-  const X = v => m.l + (v / lx + 1) / 2 * (W - m.l - m.r), Y = v => m.t + (1 - v / ly) / 2 * (H - m.t - m.b);
-  const x0 = X(0), y0 = Y(0), R = W - m.r, B = H - m.b, sz = W < 400 ? 12.5 : 13;
-  const zone = [[1, x0, m.t, R - 10, m.t + 22, "end"], [2, m.l, m.t, m.l + 10, m.t + 22, "start"], [3, x0, y0, R - 10, B - 10, "end"], [4, m.l, y0, m.l + 10, B - 10, "start"]]
-    .map(([k, x, y, tx, ty, an]) => `<rect class="z${k}" x="${x}" y="${y}" width="${k % 2 ? R - x0 : x0 - m.l}" height="${k < 3 ? y0 - m.t : B - y0}"/><text class="zt t${k}" x="${tx}" y="${ty}" text-anchor="${an}">${TREND[k]}</text>`).join("");
-  const nice = l => [.01, .02, .05, .1, .2, .5].find(t => l / t < 2.6) || 1, tx = nice(lx), ty = nice(ly), tick = [];
-  for (let k = -2; k <= 2; k++) {
-    if (Math.abs(k * tx) < lx * .93) tick.push(`<text x="${X(k * tx)}" y="${B + 15}" text-anchor="middle">${k ? sg(k, Math.abs(k * tx * 100).toFixed(0) + "%") : "0%"}</text>`);
-    if (k && Math.abs(k * ty) < ly * .8) tick.push(`<text x="${x0 + 5}" y="${Y(k * ty) + 4}">${sg(k, Math.abs(k * ty * 100).toFixed(0) + "%")}</text>`);
-  }
-  const dots = S.map(s => ({ s, x: X(s.m3), y: Y(s.m1), wx: s.was ? X(s.was[0]) : X(s.m3), wy: s.was ? Y(s.was[1]) : Y(s.m1) }));
-  const cx = document.createElement("canvas").getContext("2d"); cx.font = `500 ${sz}px Archivo, "Pretendard KR", sans-serif`;
-  const fixed = [[m.l, m.t, m.l + 48, m.t + 28], [R - 48, m.t, R, m.t + 28], [m.l, B - 28, m.l + 48, B], [R - 48, B - 28, R, B],
-    ...[-2, -1, 1, 2].filter(k => Math.abs(k * ty) < ly * .8).map(k => [x0 + 3, Y(k * ty) - 7, x0 + 36, Y(k * ty) + 7])];
-  const over = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3], h = sz + 2;
-  const near = (q, b) => Math.hypot(Math.max(b[0] - q.x, 0, q.x - b[2]), Math.max(b[1] - q.y, 0, q.y - b[3]));   // dot to label box
-  dots.forEach(d => {                                              // possible spots, each with a cost that does not depend on the other labels
-    const w = cx.measureText(d.s.n).width;
-    d.c = [[10, 0, 0], [-10, 0, 2], [0, -15, 1], [0, 15, 1], [8, -12, 0], [8, 12, 0], [-8, -12, 2], [-8, 12, 2], [0, -30, 1], [0, 30, 1], [20, -26, 0], [20, 26, 0], [-20, -26, 2], [-20, 26, 2], [30, 0, 0], [-30, 0, 2]]
-      .map(([dx, dy, an], i) => { const l = d.x + dx - w * an / 2; return [l, d.y + dy - h / 2, l + w, d.y + dy + h / 2, i]; })
-      .map(b => ({ b, far: b[4] > 7, cost: b[4] * .1 + (b[4] > 7 ? 3 : 0) + (b[0] < m.l || b[2] > R || b[1] < m.t || b[3] > B ? 50 : 0) + fixed.filter(q => over(b, q)).length * 12
-        + dots.filter(q => q !== d).reduce((t, q) => t + (near(q, b) < 6 ? 15 : near(q, b) < near(d, b) + 1 ? 6 : 0), 0) }));
-  });
-  let best = null, seed = 7;
-  for (let n = 0; n < 150; n++) {                                  // try many orders, keep the arrangement with the fewest clashes
-    const put = [], order = dots.map((d, i) => [(seed = seed * 16807 % 2147483647), i]).sort((p, q) => p[0] - q[0]);
-    let sum = 0;
-    for (const [, i] of order) {
-      const pick = dots[i].c.map(o => ({ o, t: o.cost + put.filter(q => over(o.b, q.o.b)).length * 25 })).reduce((p, q) => q.t < p.t ? q : p);
-      put.push({ i, o: pick.o }); sum += pick.t;
-    }
-    if (!best || sum < best.sum) best = { sum, put };
-  }
-  const label = best.put.map(({ i, o }) => { const d = dots[i], b = o.b, ex = Math.max(b[0], Math.min(b[2], d.x)), ey = Math.max(b[1] + 2, Math.min(b[3] - 2, d.y));
-    return `${o.far ? `<path class="lead2" d="M${d.x} ${d.y}L${ex} ${ey}"/>` : ""}<text class="nm" x="${b[0]}" y="${b[3] - 3.5}" style="font-size:${sz}px">${esc(d.s.n)}</text>`; }).join("");
-  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="섹터별 3개월과 1개월 상대 성과 지도. 같은 수치가 옆 표에 있습니다.">${zone}
-    <path class="ax" d="M${x0} ${m.t}V${B}M${m.l} ${y0}H${R}"/>${tick.join("")}
-    <text x="${R}" y="${H - 6}" text-anchor="end">가로: 3개월, 세로: 1개월 (SPY 대비)</text>
-    ${dots.map(d => `<path class="tail" d="M${d.wx} ${d.wy}L${d.x} ${d.y}"/>`).join("")}
-    ${label}${dots.map((d, i) => `<circle class="dot" data-i="${i}" cx="${d.x}" cy="${d.y}" r="5.5"/>`).join("")}</svg><div class="tip" hidden></div>`;
-  const tip = box.querySelector(".tip"), cs = [...box.querySelectorAll(".dot")];
-  const off = () => { tip.hidden = true; cs.forEach(c => c.classList.remove("on")); };
-  box.onpointermove = box.onpointerdown = e => {                                         // nearest dot, no need to hit it exactly
-    const r = box.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
-    let k = -1, bd = 40;
-    dots.forEach((d, i) => { const q = Math.hypot(d.x - px, d.y - py); if (q < bd) { bd = q; k = i; } });
-    if (k < 0) return off();
-    const d = dots[k]; cs.forEach((c, i) => c.classList.toggle("on", i === k));
-    tip.innerHTML = `<b>${esc(d.s.n)}</b> ${TREND[d.s.st]}<br>1개월 ${pct(d.s.m1)}, 3개월 ${pct(d.s.m3)}${d.s.was ? `<br><span class="mute">1주 전 ${pct(d.s.was[1])}, ${pct(d.s.was[0])}</span>` : ""}`;
-    tip.hidden = false;
-    tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, d.x - tip.offsetWidth / 2)) + "px";
-    tip.style.top = (d.y > tip.offsetHeight + 16 ? d.y - tip.offsetHeight - 12 : d.y + 14) + "px";
-  };
-  box.onpointerleave = off;
+const how = (...t) => `<details class="how"><summary>읽는 법</summary>${t.map(x => `<p>${x}</p>`).join("")}</details>`;
+
+/* ------------------------------------------------------------ charts: lines from data/history.js, up to the session shown */
+function past(k, d, n = 252) {
+  const H = MM.his; if (!H || !H[k]) return null;
+  let e = H.d.indexOf(d); if (e < 0) return null;
+  const b = Math.max(0, e - n + 1); return { d: H.d.slice(b, e + 1), v: H[k].slice(b, e + 1), st: H.st.slice(b, e + 1), rg: (H.rs || []).slice(b, e + 1).map(v => v == null ? 0 : v > 0 ? 1 : v < 0 ? 4 : 5), sc: (H.rg || []).slice(b, e + 1) };
 }
-addEventListener("resize", () => { clearTimeout(drawMap.t); drawMap.t = setTimeout(drawMap, 120); });
+function spark(k, d) {
+  const s = past(k, d); if (!s) return "";
+  const v = s.v.map((y, i) => [i, y]).filter(p => p[1] != null), y = v.map(p => p[1]), lo = Math.min(...y), hi = Math.max(...y), n = s.v.length - 1;
+  const P = v.map(([i, y]) => `${(i / n * 116 + 2).toFixed(1)} ${(25 - (y - lo) / (hi - lo || 1) * 22).toFixed(1)}`);
+  const [ex, ey] = P.at(-1).split(" ");
+  return `<svg class="spark" width="124" height="28" viewBox="0 0 124 28" aria-hidden="true"><path d="M${P.join("L")}"/><circle cx="${ex}" cy="${ey}" r="3"/></svg>`;
+}
+const charts = {};                                                  // element id → drawing function, called again on resize
+function lineChart(id, d, o) {
+  const draw = () => {
+    const box = $("#" + id), s = past(o.k, d);
+    if (!box) return;
+    if (!s) { box.innerHTML = '<p class="foot">그래프 데이터를 불러오지 못했습니다.</p>'; return; }
+    const W = Math.round(box.clientWidth), H = o.h, strip = o.strip ? 16 : 0, m = { l: 2, r: o.dom ? 36 : 8, t: 8, b: 22 + strip };
+    const y = s.v.filter(v => v != null), pad = (Math.max(...y) - Math.min(...y)) * .08, [lo, hi] = o.dom || [Math.min(...y) - pad, Math.max(...y) + pad];
+    const n = s.v.length - 1, B = H - m.b, X = i => m.l + i / n * (W - m.l - m.r), Y = v => m.t + (hi - v) / (hi - lo) * (B - m.t);
+    const band = (a, b, c) => `<rect class="${c}" x="${m.l}" y="${Y(b)}" width="${W - m.l - m.r}" height="${Y(a) - Y(b)}"/>`;
+    let path = "", pen = 0; s.v.forEach((v, i) => { if (v == null) { pen = 0; return; } path += `${pen ? "L" : "M"}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`; pen = 1; });
+    const every = W > 620 ? 1 : W > 380 ? 2 : 3; let mon = ""; s.d.forEach((t, i) => {
+      if (!i || t.slice(0, 7) === s.d[i - 1].slice(0, 7)) return;
+      const mm = +t.slice(5, 7), x = X(i); if ((mm - 1) % every || x > W - m.r - 22) return;
+      mon += `<text x="${x}" y="${H - 5}">${mm === 1 ? "’" + t.slice(2, 4) + "년 " : ""}${mm}월</text>`; });
+    let st = ""; if (strip) for (let i = 0, b = 0, Z = s[o.strip]; i <= n; i++) if (i === n || Z[i + 1] !== Z[b]) {
+      st += `<rect class="z${Z[b]}" x="${X(b)}" y="${B + 6}" width="${Math.max(1, X(Math.min(i + 1, n)) - X(b))}" height="${strip - 6}"/>`; b = i + 1; }
+    const last = s.v.findLastIndex(v => v != null);
+    box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="${o.label}">
+      ${o.dom ? band(.2, hi, "good") + band(lo, -.2, "bad") + `<path class="ax" d="M${m.l} ${Y(0)}H${W - m.r}"/>` + [.5, 0, -.5].map(v => `<text class="yl" x="${W - m.r + 5}" y="${Y(v) + 4}">${v ? sg(v, Math.abs(v)) : "0"}</text>`).join("") : ""}
+      ${st}<path class="ln" d="${path}"/><circle class="end" cx="${X(last)}" cy="${Y(s.v[last])}" r="4.5"/>${mon}<path class="cross" d=""/></svg><div class="tip" hidden></div>`;
+    const tip = box.querySelector(".tip"), cr = box.querySelector(".cross");
+    box.onpointermove = box.onpointerdown = e => {
+      const i = Math.max(0, Math.min(n, Math.round((e.clientX - box.getBoundingClientRect().left - m.l) / (W - m.l - m.r) * n)));
+      if (s.v[i] == null) return;
+      cr.setAttribute("d", `M${X(i)} ${m.t}V${B}`); tip.hidden = false; tip.innerHTML = `${dt(s.d[i], { year: "numeric", month: "long", day: "numeric" })}<br><b>${o.tip(s, i)}</b>`;
+      tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, X(i) - tip.offsetWidth / 2)) + "px"; tip.style.top = "0px";
+    };
+    box.onpointerleave = () => { tip.hidden = true; cr.setAttribute("d", ""); };
+  };
+  charts[id] = draw;
+  return `<div class="chart" id="${id}" style="min-height:${o.h}px"></div>`;
+}
+const redraw = () => Object.values(charts).forEach(f => f());
+addEventListener("resize", () => { clearTimeout(redraw.t); redraw.t = setTimeout(redraw, 120); });
+
+/* ------------------------------------------------------------ market regime (score of the trade journal) */
+function regime(day) {
+  const G = day.regime; if (!G) return "";
+  const N = { 1: ["상승추세", "s1"], 0: ["횡보장", "s0"], "-1": ["하락추세", "s4"] }, pt = v => v ? sg(v, Math.abs(v)) : "0";
+  const row = (i, n, now, up, dn, v) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${n}</th><td class="txt">${now}</td><td class="txt mute wide">${up}</td><td class="txt mute wide">${dn}</td><td class="key ${v > 0 ? "up" : v < 0 ? "down" : ""}">${pt(v)}</td></tr>`;
+  const s = past("ndx", day.date), perf = i => pct(s.v[i] / s.v[0] - 1);
+  return `<section><h2>NASDAQ Regime</h2>
+    <p class="verdict"><span class="badge ${N[G.st][1]}">${N[G.st][0]}</span>합계 ${pt(G.sum)}점, ${G.days}거래일째입니다.${G.nx == null ? "" : ` <b>${N[G.nx][0]}${G.nx ? "로" : "으로"} 바뀌는 중 (${G.run}/3일)</b>`} <span class="mute">+2 이상 상승추세, −2 이하 하락추세</span></p>
+    <div class="cols"><div><h3>QQQ &amp; Regime, Past Year${s ? ` <span class="mute">${perf(s.v.length - 1)}</span>` : ""}</h3>${lineChart("c-ndx", day.date, { k: "ndx", h: 230, strip: "rg", label: "최근 1년 QQQ 흐름과 국면", tip: (s, i) => `${pct(s.v[i] / s.v[0] - 1)}${s.sc[i] == null ? "" : `, ${{ 1: "상승추세", 5: "횡보장", 4: "하락추세" }[s.rg[i]]} (${pt(s.sc[i])}점)`}` })}
+      <p class="key4">${[["c1", "상승추세"], ["c5", "횡보장"], ["c4", "하락추세"]].map(([c, n]) => `<span><i style="background:var(--${c})"></i>${n}</span>`).join("")}</p></div>
+    <div><h3>Score Breakdown</h3><table class="sec"><thead><tr><th scope="col">지표</th><th scope="col" class="txt">지금</th><th scope="col" class="txt wide">+1</th><th scope="col" class="txt wide">−1</th><th scope="col">점수</th></tr></thead><tbody>
+      ${row(0, "이평선 (EMA)", `20일선 ${G.x20 ? "&gt;" : "&lt;"} 60일선<br>가격 ${G.p60 ? "&gt;" : "&lt;"} 60일선`, "둘 다 위", "둘 다 아래", G.ma)}
+      ${row(1, "공포탐욕", G.fgv.toFixed(1), "50 초과", "20 미만", G.fg)}${row(2, "VIX", G.vxv.toFixed(2), "13 미만", "22 초과", G.vx)}
+      <tr class="sum"><th scope="row">합계</th><td></td><td class="wide"></td><td class="wide"></td><td class="big">${pt(G.sum)}</td></tr></tbody></table>
+      ${G.odds ? `<h3 class="odds">Actual Regime at This Score <span class="mute">과거 합계 ${pt(G.sum)}점이던 ${G.odds[3].toLocaleString("en-US")}일</span></h3><div class="split" role="img" aria-label="상승 ${G.odds[0]}%, 횡보 ${G.odds[1]}%, 하락 ${G.odds[2]}%">${
+        [["c1", "상승"], ["c5", "횡보"], ["c4", "하락"]].map(([c, n], i) => `<i style="flex:${G.odds[i]};background:var(--${c})"></i>`).join("")}</div>
+      <p class="key4">${[["c1", "상승"], ["c5", "횡보"], ["c4", "하락"]].map(([c, n], i) => `<span><i style="background:var(--${c})"></i>${n} <b>${G.odds[i]}%</b></span>`).join("")}</p>` : ""}</div></div>
+    ${how("QQQ 종가의 20일·60일 지수이동평균, CNN 공포탐욕, VIX에 각각 +1, 0, −1점을 주고 더합니다. 이평선은 20일선과 가격이 모두 60일선 위면 +1, 모두 아래면 −1, 엇갈리면 0입니다.",
+      "새 국면은 3거래일 연속 확인된 뒤에 바뀝니다. 실제 국면은 그날 앞뒤 4개월의 추세선이 10% 넘게 올랐는지, 내렸는지로 나중에 정한 것입니다. 이 기준으로 2011~2026년의 뚜렷한 국면 22번 중 17번을 맞혔습니다.",
+      "점수가 높을수록 실제 상승 국면이던 비율이 높아지는 관계는 2011~2019년과 2020~2026년 모두에서 나타났지만, 비율 자체는 기간에 따라 차이가 있습니다. 앞으로의 확률이 아니라 과거 기록입니다. VIX가 오래 높은 상승장은 횡보장으로 나올 수 있습니다.")}</section>`;
+}
+
+/* ------------------------------------------------------------ the big flow */
+function flow(day) {
+  const R = day.risk; if (!R) return "";
+  const say = { 1: "주식, 반도체, 회사채처럼 위험한 자산이 1개월과 3개월 모두 앞서고 있습니다.", 2: "3개월로 보면 안전자산이 앞섰지만, 최근 1개월은 위험자산으로 돈이 돌아오고 있습니다.",
+    3: "3개월로 보면 위험자산이 앞섰지만, 최근 1개월은 안전자산으로 돌아서고 있습니다.", 4: "국채, 금, 방어주처럼 안전한 자산이 1개월과 3개월 모두 앞서고 있습니다." };
+  return `<section><h2>Big Flow: Risk-On or Risk-Off</h2>
+    <p class="verdict"><span class="badge s${R.st}">위험선호 ${TREND[R.st]}</span>${say[R.st]}${R.nx ? ` <span class="mute">${to(R.nx)} 바뀌는 중 (${R.run}/5일)</span>` : ""}</p>
+    <div class="cols"><div><h3>Risk Appetite, Past Year</h3>${lineChart("c-risk", day.date, { k: "risk", h: 230, strip: "st", label: "최근 1년 위험선호 흐름. 올라가면 위험자산이 앞선 기간입니다.", tip: (s, i) => s.st[i] ? "위험선호 " + TREND[s.st[i]] : "" })}
+      <p class="key4">${[1, 2, 3, 4].map(k => `<span><i class="s${k}"></i>${TREND[k]}</span>`).join("")}</p></div>
+    <div><h3>Risk Gauges</h3><table class="sec"><thead><tr><th scope="col">앞 / 뒤</th><th scope="col" class="sp">1년</th><th scope="col">1M</th><th scope="col">3M</th><th scope="col" class="st">상태</th></tr></thead><tbody>${
+      R.parts.map((x, i) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${esc(x.n)}</th><td class="sp">${spark(x.id, day.date)}</td>${cell(x.m1, "%", "key")}${plain(x.m3)}${state(x)}</tr>`).join("")}</tbody></table>
+      <p class="foot">플러스면 앞에 적힌 위험자산이 더 올랐다는 뜻입니다.</p></div></div>
+    ${how("네 비율을 변동성이 같아지도록 맞춘 뒤 평균한 선입니다. 선이 올라가면 위험자산이, 내려가면 안전자산이 앞선 기간입니다. 선 아래 색띠는 그날의 상태입니다.",
+      "2004~2014년과 2015~2026년 두 기간 모두에서 상승장과 하락장을 구분한 비율만 남겼습니다. 소형주, 동일가중, 유럽, 일본, 구리/금은 기간에 따라 결과가 달라져 뺐습니다. 지금 상태를 설명하는 지표이며 앞으로의 수익을 예측하지는 않습니다.")}</section>`;
+}
+
+/* ------------------------------------------------------------ what protects when stocks fall */
+function hedge(day) {
+  const R = day.risk; if (!R || !R.hedge) return "";
+  const N = { bond: ["Bonds", "주가가 내릴 때 금리도 내려 채권 가격이 오르면 플러스"], usd: ["Dollar", "주가가 내릴 때 달러가 오르면 플러스"], gld: ["Gold", "주가가 내릴 때 금이 오르면 플러스"] };
+  const S = { 1: ["막아줌", "s1"], 0: ["중립", "s0"], "-1": ["같이 빠짐", "s4"] }, f = v => v == null ? "–" : sg(v, Math.abs(v).toFixed(2));
+  return `<section><h2>Hedges When Stocks Fall</h2><div class="three">${Object.keys(N).map(k => {
+    const s = past(k, day.date), x = R.hedge[k], ago = n => s && s.v.length > n ? s.v.at(-1 - n) : null;
+    return `<div><h3>${N[k][0]} <span class="badge ${S[x.st][1]}">${S[x.st][0]}</span></h3>${lineChart("c-" + k, day.date, { k, h: 170, dom: [-.85, .85], label: `${N[k][0]}의 최근 1년 방어력`, tip: (s, i) => f(s.v[i]) })}
+      <p class="then"><span>지금 <b>${f(x.v)}</b></span><span>3개월 전 ${f(ago(63))}</span><span>1년 전 ${f(ago(251))}</span></p><p class="foot">${N[k][1]}</p></div>`; }).join("")}</div>
+    ${how("S&amp;P 500과 최근 60거래일 동안 얼마나 반대로 움직였는지를 나타내는 상관계수입니다. +0.2 이상(초록)이면 막아줌, −0.2 이하(빨강)면 같이 빠짐으로 봅니다.",
+      "2004~2014년, 2015~2021년, 2022~2026년 세 기간 모두에서, 초록일 때가 빨강일 때보다 이후 20거래일의 주가 하락일 성과가 좋았습니다. 다만 채권은 2022년 이후 초록일 때도 하락일 평균 수익이 플러스가 아니었습니다.")}</section>`;
+}
+
+/* ------------------------------------------------------------ theme money */
+let allThemes = false;
+function themes(day) {
+  const T = day.themes || [], TOP = 8;
+  if (!T.length) return "";
+  const sigCell = t => t.day ? `<span class="badge sig">${t.day === 1 ? "첫날" : t.day + "일째"}</span>${t.hot ? '<span class="badge s4 hot">과열</span>' : ""}` : "";
+  return `<section class="themes${allThemes ? " all" : ""}"><h2>Theme Money</h2><table class="sec">
+    <thead><tr><th scope="col">테마</th><th scope="col">몰림</th><th scope="col" class="wide"></th><th scope="col">1D</th><th scope="col" class="wide">1W</th><th scope="col">1M</th><th scope="col">종목</th><th scope="col" class="st">신호</th><th scope="col" class="st wide">흐름</th><th scope="col" class="st wide">돈이 몰린 종목</th></tr></thead><tbody>${
+    T.map((t, i) => `<tr class="${i % 2 ? "" : "b"}${i >= TOP && !t.day ? " more" : ""}"><th scope="row">${esc(t.n)}${t.day ? `<span class="lead1">${t.top.join(", ")}</span>` : ""}</th>
+      <td class="${t.day ? "key" : ""}">${t.x.toFixed(1)}배</td><td class="viz wide"><span class="mbar" aria-hidden="true"><i class="${t.day ? "on" : ""}" style="width:${Math.min(t.x / 5, 1) * 100}%"></i><u></u></span></td>
+      ${cell(t.d1, "%")}${plain(t.w1).replace("<td", '<td class="wide"')}${plain(t.m1)}<td>${t.k}/${t.of}</td><td class="st">${sigCell(t)}</td>
+      <td class="st wide">${t.st ? `<span class="badge s${t.st}">${TREND[t.st]}</span>` : ""}</td><td class="st wide mute">${t.top.join(", ")}</td></tr>`).join("")}</tbody></table>
+    ${T.some((t, i) => i >= TOP && !t.day) ? `<button class="morebtn" type="button">${allThemes ? "접기" : `전체 ${T.length}개 테마 보기`}</button>` : ""}
+    ${how("몰림은 종목별 거래대금을 직전 20일 중간값과 비교해 평균한 뒤, 그날 시장 전체의 증감을 뺀 배수입니다. 1.0배가 평소 수준이고, 막대의 세로선이 신호 기준인 1.5배입니다. 종목은 평소보다 거래대금이 늘면서 SPY보다 오른 종목 수입니다.",
+      "1.5배 이상 몰리고, SPY보다 1%p 넘게 오르고, 절반 이상의 종목이 동참하면 신호가 켜집니다. 며칠째인지는 최근 5거래일 중 신호가 켜진 날 수입니다. 과열은 5일 상승폭이 평소 변동의 3배를 넘은 상태입니다. 1D, 1W, 1M은 SPY 대비입니다.")}</section>`;
+}
+document.addEventListener("click", e => {
+  if (!e.target.matches(".morebtn")) return;
+  allThemes = !allThemes;
+  e.target.closest(".themes").classList.toggle("all", allThemes);
+  e.target.textContent = allThemes ? "접기" : `전체 ${e.target.closest(".themes").querySelectorAll("tbody tr").length}개 테마 보기`;
+});
 
 /* ------------------------------------------------------------ one session */
-const sectorMap = () => `<section><h2>섹터 지도</h2><div id="map"></div>
-  <p class="foot">점은 현재 위치, 선은 지난 1주 동안 움직인 경로입니다. 위쪽은 최근 1개월, 오른쪽은 3개월 동안 SPY보다 강했다는 뜻입니다.</p></section>`;
-
 function sectors(day) {
-  const etc = day.funds || [];
-  return `<section><h2>섹터 흐름과 ETF 자금</h2><table class="sec">
-    <thead><tr><th scope="col">섹터</th><th scope="col" class="wide">1D</th><th scope="col">1W</th><th scope="col">1M</th><th scope="col">3M</th><th scope="col" class="wide">자금 1W</th><th scope="col">자금<span class="wide"> 1M</span></th><th scope="col" class="st">상태</th></tr></thead><tbody>${
+  const etc = day.funds || [], max = Math.max(1, ...day.sectors.map(s => Math.abs(s.f1m || 0)));
+  return `<section><h2>Sector Trends &amp; ETF Flows</h2><table class="sec">
+    <thead><tr><th scope="col">섹터</th><th scope="col" class="wide">1D</th><th scope="col">1W</th><th scope="col">1M</th><th scope="col">3M</th><th scope="col" class="st">상태</th><th scope="col" class="wide">자금 1W</th><th scope="col">자금<span class="wide"> 1M (억 달러)</span></th><th scope="col" class="wide"></th></tr></thead><tbody>${
     day.sectors.map((s, i) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${esc(s.n)} <span class="mute wide">${s.t}</span></th>
-      ${plain(s.d1).replace("<td", '<td class="wide"')}${plain(s.w1)}${cell(s.m1, "%", "key")}${plain(s.m3)}${money(s.f1w).replace('class="', 'class="wide ')}${money(s.f1m, "key")}${state(s)}</tr>`).join("")}${
-    etc.length ? `<tr class="grp"><th scope="rowgroup" colspan="8">참고: ETF 자금</th></tr>` + etc.map((s, i) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${esc(s.n)} <span class="mute">${s.t}</span></th>
-      <td class="wide"></td><td></td><td></td><td></td>${money(s.f1w).replace('class="', 'class="wide ')}${money(s.f1m, "key")}<td></td></tr>`).join("") : ""}</tbody></table>
-    <p class="foot">1W, 1M, 3M은 SPY 대비 수익률이고 1D는 섹터 자체 수익률입니다. 강세는 1M과 3M 모두 앞섬, 회복은 3M은 뒤처졌지만 1M은 앞섬, 둔화는 그 반대, 약세는 둘 다 뒤처진 상태입니다. 5거래일 연속 확인된 뒤에만 상태가 바뀝니다.</p>
-    <p class="foot">자금은 1개월 순유입(억 달러)으로, State Street ETF의 발행 주식 수 변화에 순자산가치를 곱해 계산했습니다${day.fdate ? ` (${dt(day.fdate, { month: "long", day: "numeric" })}까지)` : ""}. 분기 말에는 리밸런싱으로 왜곡될 수 있습니다.</p></section>`;
+      ${plain(s.d1).replace("<td", '<td class="wide"')}${plain(s.w1)}${cell(s.m1, "%", "key")}${plain(s.m3)}${state(s)}${money(s.f1w).replace('class="', 'class="wide ')}${money(s.f1m, "key")}<td class="viz wide">${bar(s.f1m, max)}</td></tr>`).join("")}${
+    etc.length ? `<tr class="grp"><th scope="rowgroup" colspan="9">Other ETFs</th></tr>` + etc.map((s, i) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${esc(s.n)} <span class="mute">${s.t}</span></th>
+      <td class="wide"></td><td></td><td></td><td></td><td></td>${money(s.f1w).replace('class="', 'class="wide ')}${money(s.f1m, "key")}<td class="wide"></td></tr>`).join("") : ""}</tbody></table>
+    ${how("1W, 1M, 3M은 SPY 대비 수익률이고 1D는 섹터 자체 수익률입니다. 강세는 1M과 3M 모두 앞섬, 회복은 3M은 뒤처졌지만 1M은 앞섬, 둔화는 그 반대, 약세는 둘 다 뒤처진 상태입니다. 5거래일 연속 확인된 뒤에만 상태가 바뀝니다.",
+      `자금은 순유입(억 달러)으로, State Street ETF의 발행 주식 수 변화에 순자산가치를 곱해 계산했습니다${day.fdate ? ` (${dt(day.fdate, { month: "long", day: "numeric" })}까지)` : ""}. 분기 말에는 리밸런싱으로 왜곡될 수 있습니다.`)}</section>`;
 }
-
-const pairs = day => !(day.pairs || []).length ? "" : `<section><h2>자산 간 흐름</h2><table class="sec">
-  <thead><tr><th scope="col">앞 / 뒤</th><th scope="col">1W</th><th scope="col">1M</th><th scope="col">3M</th><th scope="col" class="st">상태</th></tr></thead><tbody>${
-  day.pairs.map((s, i) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${esc(s.n)}</th>${plain(s.w1)}${cell(s.m1, "%", "key")}${plain(s.m3)}${state(s)}</tr>`).join("")}</tbody></table>
-  <p class="foot">플러스면 앞에 적힌 쪽이 더 강했다는 뜻입니다.</p></section>`;
 
 function liquidity(day) {
   if (!(day.liq || []).length) return "";
   const f = v => { const x = Math.round(v * 10); return x === 0 ? "0" : sg(x, Math.abs(x).toLocaleString("en-US")); };        // $bn → 억 달러
-  return `<section><h2>연준 유동성 (억 달러)</h2><table>
-    <thead><tr><th scope="col">항목</th><th scope="col">잔액</th><th scope="col">1W</th><th scope="col">1M</th><th scope="col">3M</th><th scope="col" class="wide">기준일</th></tr></thead><tbody>${
+  return `<section><h2>Fed Liquidity</h2><table>
+    <thead><tr><th scope="col">억 달러</th><th scope="col">잔액</th><th scope="col">1W</th><th scope="col">1M</th><th scope="col">3M</th><th scope="col" class="wide">기준일</th></tr></thead><tbody>${
     day.liq.map((x, i) => { const k = x.m1 * x.good; return `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${esc(x.n)}</th><td>${Math.round(x.v * 10).toLocaleString("en-US")}</td>
       <td>${x.w1 == null ? "–" : f(x.w1)}</td><td class="key ${x.m1 == null || Math.abs(k) < .5 ? "" : k > 0 ? "up" : "down"}">${x.m1 == null ? "–" : f(x.m1)}</td><td>${x.m3 == null ? "–" : f(x.m3)}</td>
       <td class="mute wide">${dt(x.d, { month: "numeric", day: "numeric" })}</td></tr>`; }).join("")}</tbody></table>
-    <p class="foot">순유동성은 연준 자산에서 재무부 계좌와 역레포를 뺀 값입니다. 초록색은 위험자산에 우호적인 방향입니다. 연준 자산과 재무부 계좌는 매주 수요일 기준으로 발표됩니다.</p></section>`;
+    ${how("순유동성은 연준 자산에서 재무부 계좌와 역레포를 뺀 값입니다. 초록색은 위험자산에 우호적인 방향입니다. 연준 자산과 재무부 계좌는 매주 수요일 기준으로 발표됩니다.")}</section>`;
 }
 
 function assets(day) {
-  const lv = MM.lat && MM.lat.date === day.date ? MM.lat.last : null;
-  let g = "", i = 0;
-  const closed = day.assets.some(a => a.d1 == null);
-  return `<section><h2>주요 자산</h2><table>
-    <thead><tr><th scope="col">자산</th>${lv ? '<th scope="col">종가</th>' : ""}<th scope="col">1D</th><th scope="col">1W</th><th scope="col">1M</th><th scope="col" class="wide">1Y</th><th scope="col" class="wide"></th><th scope="col">σ</th></tr></thead><tbody>${
-    day.assets.map(a => {
-      const head = a.g !== g ? `<tr class="grp"><th scope="rowgroup" colspan="8">${esc(a.g)}</th></tr>` : "";
+  const lv = MM.lat && MM.lat.date === day.date ? MM.lat.last : null, closed = day.assets.some(a => a.d1 == null);
+  const half = gs => { let g = "", i = 0; return `<table>
+    <thead><tr><th scope="col">Asset</th>${lv ? '<th scope="col">Last</th>' : ""}<th scope="col">1D</th><th scope="col">1W</th><th scope="col">1M</th><th scope="col" class="wide">1Y</th><th scope="col">σ</th></tr></thead><tbody>${
+    day.assets.filter(a => gs.includes(a.g)).map(a => {
+      const head = a.g !== g ? `<tr class="grp"><th scope="rowgroup" colspan="7">${esc(a.g)}</th></tr>` : "";
       if (head) { g = a.g; i = 0; }
       return `${head}<tr class="${i++ % 2 ? "" : "b"}"><th scope="row">${esc(a.n)}</th>${lv ? `<td>${level(a.id, lv[a.id])}</td>` : ""}
-        ${a.d1 == null ? '<td class="mute">휴장</td>' : cell(a.d1, a.u)}${cell(a.w1, a.u)}${cell(a.m1, a.u)}${cell(a.y1, a.u, "wide")}
-        <td class="viz wide">${bar(a.z, 3, [-2, 2])}</td><td class="${a.z != null && +Math.abs(a.z).toFixed(1) >= 2 ? "big" : ""}">${a.z == null ? "–" : sg(+a.z.toFixed(1), Math.abs(a.z).toFixed(1))}</td></tr>`;
-    }).join("")}</tbody></table>
-    <p class="foot">σ는 하루 변동이 평소(직전 60거래일)보다 얼마나 컸는지를 나타냅니다. ±2σ를 넘으면 이례적인 움직임입니다<span class="wide">(막대의 옅은 눈금)</span>. 금리의 변화는 bp, Fear &amp; Greed는 포인트입니다.${closed ? " 휴장은 그날 해당 시장이 열리지 않았다는 뜻입니다." : ""}</p></section>`;
+        ${a.d1 == null ? '<td class="mute">Closed</td>' : cell(a.d1, a.u)}${cell(a.w1, a.u)}${cell(a.m1, a.u)}${cell(a.y1, a.u, "wide")}
+        <td class="${a.z != null && +Math.abs(a.z).toFixed(1) >= 2 ? "big" : ""}">${a.z == null ? "–" : sg(+a.z.toFixed(1), Math.abs(a.z).toFixed(1))}</td></tr>`;
+    }).join("")}</tbody></table>`; };
+  return `<section class="first"><h2>Main Assets</h2><div class="cols"><div>${half(["Equities", "Commodities"])}</div><div>${half(["US Treasuries", "FX", "Sentiment"])}</div></div>
+    ${how(`σ는 하루 변동이 평소(직전 60거래일)보다 얼마나 컸는지를 나타냅니다. ±2σ를 넘으면 이례적인 움직임입니다. 금리의 변화는 bp, Fear &amp; Greed는 포인트입니다.${closed ? " Closed는 그날 해당 시장이 열리지 않았다는 뜻입니다." : ""}`)}</section>`;
 }
-
-const regimes = day => `<section><h2>20일 상관관계</h2><table><thead><tr><th scope="col">조합</th><th scope="col">현재</th><th scope="col">1주 전</th><th scope="col">1개월 전</th></tr></thead><tbody>${
-  day.regimes.map((r, i) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${esc(r.n)}</th>${
-    r.v.map(v => `<td>${v == null ? "–" : sg(v, Math.abs(v).toFixed(2))}</td>`).join("")}</tr>`).join("")}</tbody></table>
-    <p class="foot">+1에 가까울수록 같은 방향, −1에 가까울수록 반대 방향으로 움직였다는 뜻입니다. S&amp;P 500과 금리의 상관이 플러스면 주가가 내릴 때 채권 가격이 올라 방어 역할을 했다는 의미입니다.</p></section>`;
 
 async function showDay(d) {
   const i = MM.idx.findIndex(x => x.d === d);
   if (i < 0) return message("이 날짜의 브리프가 없습니다", `미국장이 휴장했거나 기록 범위를 벗어난 날짜입니다(${esc(d)}).`, "#/archive", "지난 기록 보기");
   if (!MM.days[d]) await load(`data/days/${d.slice(0, 7)}.js`);
+  Object.keys(charts).forEach(k => delete charts[k]);
   const day = MM.days[d], lead = day.head || day.lines[0], rest = day.head ? day.lines : day.lines.slice(1), prev = MM.idx[i + 1], next = MM.idx[i - 1];
   const step = (x, p) => `<a class="step" ${x ? `href="#/${x.d}" aria-label="${p ? "이전" : "다음"} 거래일, ${long(x.d)}"` : 'aria-disabled="true"'}>${arrow(p)}</a>`;
   const old = i === 0 && Date.now() - new Date(d + "T21:00:00Z") > 5 * 864e5;
@@ -161,12 +209,12 @@ async function showDay(d) {
   main.innerHTML = `<div class="session">${step(prev, 1)}${step(next, 0)}<span><time datetime="${d}">${long(d)}</time> 미국장 마감 기준${at ? `<span class="at">${at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} 업데이트</span>` : ""}</span></div>
     ${old ? '<p class="foot">아직 이후 거래일 데이터가 올라오지 않았습니다.</p>' : ""}
     <h1>${esc(lead[0])}</h1><p class="lead">${minus(lead[1])}</p>
-    ${rest.length ? `<ul class="takeaways">${rest.map(([b, t]) => `<li><b>${minus(b)}</b>${[].concat(t).map(x => `<span>${minus(x)}</span>`).join("")}</li>`).join("")}</ul>` : ""}
+    ${assets(day)}
+    ${rest.length ? `<h2 class="sum2">Key Summary</h2><dl class="brief">${rest.map(([b, t]) => `<div><dt>${minus(b)}</dt><dd>${minus([].concat(t).join(". "))}</dd></div>`).join("")}</dl>` : ""}
     ${note.map(n => `<div class="ownnote"><h2>${esc(n.t || "내 노트")}</h2><div class="md">${n.html}</div></div>`).join("")}
-    ${day.pairs ? `<div class="cols top2"><div>${sectorMap()}</div><div>${sectors(day)}</div></div>` : ""}
-    <div class="cols"><div>${pairs(day)}${liquidity(day)}${regimes(day)}</div><div>${assets(day)}</div></div>
+    <div class="parts">${regime(day)}${flow(day)}${sectors(day)}${themes(day)}${hedge(day)}${liquidity(day)}</div>
     ${live && d >= live.d ? "" : '<p class="foot">이 날의 브리프는 사이트를 만들기 전 기록으로, 그 날짜까지의 가격 데이터만 사용해 같은 기준으로 소급 작성했습니다.</p>'}`;
-  mapDay = day; drawMap(); if (document.fonts) document.fonts.ready.then(drawMap);
+  redraw();
   document.title = `${lead[0]}, ${dt(d, { day: "numeric", month: "long", year: "numeric" })} | Daily Market Monitor`;
 }
 
@@ -175,7 +223,7 @@ let q = "", mon = "";
 function showArchive() {
   const months = [...new Set(MM.idx.map(x => x.d.slice(0, 7)))], live = MM.idx.filter(x => x.live).at(-1);
   main.innerHTML = `<div class="page"><h1>지난 기록</h1><p>${live ? `${long(live.d)}부터 매일 아침 자동으로 작성됩니다. 그 이전은` : "사이트를 만들기 전 기록은"} 과거 가격 데이터로 같은 기준에 따라 소급 작성했습니다.</p>
-    <div class="filters"><label>섹터, 제목, 날짜로 찾기<input id="q" type="search" placeholder="예: 에너지 유출, 급락, 2026-11" value="${esc(q)}"></label>
+    <div class="filters"><label>섹터, 제목, 날짜로 찾기<input id="q" type="search" placeholder="예: 양자컴퓨터, 에너지 유출, 급락, 2026-11" value="${esc(q)}"></label>
     <label>월<select id="mon"><option value="">전체 기간</option>${months.map(m => `<option value="${m}" ${m === mon ? "selected" : ""}>${dt(m + "-01", { month: "long", year: "numeric" })}</option>`).join("")}</select></label></div>
     <p class="count" id="count" role="status"></p>
     <table class="arch"><thead><tr><th scope="col">거래일</th><th scope="col">요약</th><th scope="col" class="n">S&amp;P 500</th><th scope="col" class="n">Fear &amp; Greed</th><th scope="col">ETF 유입 (1개월)</th><th scope="col">ETF 유출 (1개월)</th></tr></thead><tbody id="rows"></tbody></table></div>`;
@@ -238,7 +286,7 @@ addEventListener("keydown", e => {                                 // ← / → 
   const a = document.querySelectorAll(".step")[e.key === "ArrowLeft" ? 0 : e.key === "ArrowRight" ? 1 : 9];
   if (a && a.hasAttribute("href")) location.hash = a.getAttribute("href");
 });
-Promise.allSettled(["index", "latest", "notes"].map(f => load(`data/${f}.js`))).then(() => {
+Promise.allSettled(["index", "latest", "notes", "history"].map(f => load(`data/${f}.js`))).then(() => {
   $("#foot").textContent = "데이터: Yahoo Finance, 미 재무부, State Street, 연방준비제도(FRED), CNN Fear & Greed. 참고용이며 투자 권유가 아닙니다.";
   route();
 });

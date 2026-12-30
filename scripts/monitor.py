@@ -1,7 +1,7 @@
 """
 Market data + brief logic, shared by the website build.
-Same calculations as update_monitor.py (Excel + Telegram on the PC): 1W/1M/3M trends of sectors and cross-asset
-pairs, ETF net flows, Fed liquidity, z-scores, correlations. Takeaways are written in Korean here.
+Same calculations as update_monitor.py (Excel + Telegram on the PC): 1W/1M/3M sector trends, ETF net flows, Fed
+liquidity, z-scores. The big flow and correlations are in flow.py, theme money in themes.py. Takeaways are in Korean here.
 Change a rule in one file → change it in the other. No tokens in this file: secrets come from environment variables only.
 """
 import io, math, os, time
@@ -29,12 +29,13 @@ SERIES = {
     "SILVER": ("yahoo", "SI=F", 1), "COPPER": ("yahoo", "HG=F", 1),
     "FED_ASSETS": ("fred", "WALCL", 1e-3), "TGA": ("fred", "WDTGAL", 1e-3),             # $mn → $bn
     "RRP": ("fred", "RRPONTSYD", 1), "FEAR_GREED": ("cnn", "", 1),
+    "QQQ": ("yahoo", "QQQ", 1), "VIX": ("yahoo", "^VIX", 1),                             # market regime (flow.py)
 }
 SECTORS = {"XLK": "Technology", "XLC": "Comm. Services", "XLY": "Cons. Discretionary", "XLF": "Financials",
            "XLI": "Industrials", "XLB": "Materials", "XLE": "Energy", "XLV": "Health Care",
            "XLP": "Cons. Staples", "XLU": "Utilities", "XLRE": "Real Estate"}
 DEFENSIVE = {"XLV", "XLP", "XLU", "XLRE"}
-for t in [*SECTORS, "SPY", "RSP", "IWM"]:
+for t in [*SECTORS, "SPY"]:
     SERIES[t] = ("yahoo", t, 1)
 FUNDS = [*SECTORS, "SPY", "GLD"]                                # State Street ETFs → daily net flow and fund size ($mn)
 for t in FUNDS:
@@ -46,13 +47,13 @@ NAME = {"SPX": "S&P 500", "NASDAQ": "Nasdaq", "SOX": "SOX", "SX5E": "Euro Stoxx 
         "TAIEX": "TAIEX", "UST2Y": "UST 2Y", "UST10Y": "UST 10Y", "UST30Y": "UST 30Y", 
         "DXY": "DXY", "USDKRW": "USD/KRW", "USDJPY": "USD/JPY", "EURUSD": "EUR/USD", "WTI": "WTI",
         "GOLD": "Gold", "SILVER": "Silver", "COPPER": "Copper"}
-# Korean labels for the website and takeaways
+# labels for the website and takeaways: sectors in Korean, assets in English
 SEC_KO = {"XLK": "기술", "XLC": "커뮤니케이션", "XLY": "경기소비재", "XLF": "금융", "XLI": "산업재", "XLB": "소재",
           "XLE": "에너지", "XLV": "헬스케어", "XLP": "필수소비재", "XLU": "유틸리티", "XLRE": "부동산"}
-KO = {"SPX": "S&P 500", "NASDAQ": "나스닥", "SOX": "SOX 반도체", "SX5E": "유로스톡스 50", "NIKKEI": "닛케이", "TAIEX": "대만 TAIEX",
-      "UST2Y": "미국채 2년", "UST5Y": "미국채 5년", "UST10Y": "미국채 10년", "UST30Y": "미국채 30년", 
-      "DXY": "달러지수 DXY", "USDKRW": "USD/KRW", "USDJPY": "USD/JPY", "EURUSD": "EUR/USD",
-      "WTI": "WTI 원유", "GOLD": "금", "SILVER": "은", "COPPER": "구리", "FEAR_GREED": "Fear & Greed"}
+KO = {"NASDAQ": "NASDAQ", "SPX": "S&P 500", "SX5E": "EURO STOXX 50", "NIKKEI": "NIKKEI 225", "TAIEX": "TAIEX", "SOX": "PHLX Semis (SOX)",
+      "UST2Y": "2Y Treasury Yield", "UST5Y": "5Y Treasury Yield", "UST10Y": "10Y Treasury Yield", "UST30Y": "30Y Treasury Yield",
+      "DXY": "US Dollar Index", "USDKRW": "USD/KRW", "USDJPY": "USD/JPY", "EURUSD": "EUR/USD",
+      "WTI": "WTI Crude Oil", "GOLD": "Gold", "SILVER": "Silver", "COPPER": "Copper", "FEAR_GREED": "Fear & Greed"}
 TIMEOUT, BUDGET = (5, 20), 90            # per request (connect, read) · hard cap for the whole fetch (s)
 ZOUT, CONFIRM = 2.0, 5                   # outlier |z| ≥ 2 · a trend label changes only after 5 sessions in a row
 W1, M1, M3 = 5, 21, 63                  # 1W / 1M / 3M in trading sessions
@@ -296,12 +297,6 @@ def pc(x):
     return "n/a" if pd.isna(x) else "0.0%" if abs(x) < 5e-4 else f"{x:+.1%}"
 
 
-def corr20(a, b, end=0):
-    j = pd.concat([a, b], axis=1).dropna()
-    j = j.iloc[:len(j) - end] if end else j
-    return j.iloc[-20:].corr().iloc[0, 1]
-
-
 def trend(r):
     """r: log relative price → 1W/1M/3M change, confirmed trend, trend it is moving to, sessions since the last change.
     The label changes only after CONFIRM sessions in a row, so a one-day swing around zero does not flip it."""
@@ -322,33 +317,23 @@ def trend(r):
 
 
 def big_picture(df, us):
-    """the slow layer: sector and cross-asset rotation, ETF net flows, Fed liquidity"""
+    """the slow layer: sector rotation, ETF net flows, Fed liquidity"""
     s0, P = us[-1], df.loc[us].ffill()
     lg = lambda c: c.map(lambda v: math.log(v) if v > 0 else float("nan"))
-    P = P[[*SECTORS, "SPY", "RSP", "IWM", "SPX", "SOX", "SX5E", "NIKKEI", "EURUSD", "USDJPY", "GOLD", "COPPER"]].apply(lg)
+    P = P[[*SECTORS, "SPY"]].apply(lg)
 
     sec, blank = [], dict(w1=None, m1=None, m3=None, st=0, nxt=0, prev=0, since=999, run=0)
     for t in FUNDS:
-        x = dict(t=t, r1=float("nan"), f1w=None, f1m=None, fpc=None, fdate=None, was=None, **blank)
+        x = dict(t=t, r1=float("nan"), f1w=None, f1m=None, fpc=None, fdate=None, **blank)
         if t in P and pd.notna(df[t].get(s0)):
             x["r1"] = math.exp(P[t].iloc[-1] - P[t].iloc[-2]) - 1
         if t in SECTORS:
-            r = P[t] - P["SPY"]
-            x.update(trend(r) or {})
-            if x["st"]:                                         # (3M, 1M) one week ago, for the sector map
-                x["was"] = [math.exp(r.iloc[-1 - W1] - r.iloc[-1 - W1 - n]) - 1 for n in (M3, M1)]
+            x.update(trend(P[t] - P["SPY"]) or {})
         f, aum = df[f"{t}_FLOW"].dropna(), df[f"{t}_AUM"].dropna()
         if len(f) >= M1 and len(aum) and (s0 - f.index[-1]).days <= 7:
             x.update(f1w=f.iloc[-W1:].sum(), f1m=f.iloc[-M1:].sum(), fpc=f.iloc[-M1:].sum() / aum.iloc[-1], fdate=f.index[-1])
         sec.append(x)
     sec.sort(key=lambda x: (x["t"] not in SECTORS, -(x["m1"] if x["m1"] is not None else -9)))
-
-    cyc = P[[t for t in SECTORS if t not in DEFENSIVE]].mean(axis=1)
-    pairs = {"경기민감 / 방어 섹터": cyc - P[sorted(DEFENSIVE)].mean(axis=1), "반도체 / S&P 500": P.SOX - P.SPX,
-             "소형주 / 대형주": P.IWM - P.SPY, "동일가중 / 시총가중": P.RSP - P.SPY,
-             "유럽 / 미국 (달러 기준)": P.SX5E + P.EURUSD - P.SPX, "일본 / 미국 (달러 기준)": P.NIKKEI - P.USDJPY - P.SPX,
-             "금 / S&P 500": P.GOLD - P.SPX, "구리 / 금": P.COPPER - P.GOLD}
-    rot = {k: x for k, x in ((k, trend(r)) for k, r in pairs.items()) if x}
 
     # weekly Fed figures come out the day after their date → a session only uses what was already published
     pub = lambda c: df[c].dropna()[lambda q: q.index < s0] if c != "RRP" else df[c].dropna()
@@ -360,7 +345,7 @@ def big_picture(df, us):
                 m1=q.iloc[-1] - ago(q, pd.DateOffset(months=1)), m3=q.iloc[-1] - ago(q, pd.DateOffset(months=3)))
            for c, good in (("NET", 1), ("FED_ASSETS", 1), ("TGA", -1), ("RRP", -1))
            for q in [L_[c]] if len(q) > 1 and (s0 - q.index[-1]).days <= 21]
-    return dict(sec=sec, rot=rot, liq=liq)
+    return dict(sec=sec, liq=liq)
 
 
 def eok(x):
@@ -370,47 +355,21 @@ def eok(x):
 
 
 def big_lines(B):
-    """takeaways for the slow layer: [(topic, [short lines])], short tags for the archive"""
-    out, tags, rot = [], [], B["rot"]
-    S = [x for x in B["sec"] if x["t"] in SECTORS and x["st"]]
+    """one line per topic"""
+    out, S = [], [x for x in B["sec"] if x["t"] in SECTORS and x["st"]]
     names = lambda q: ", ".join(f"{SEC_KO[x['t']]} {pc(x['m1'])}" for x in q)
-    if S and "경기민감 / 방어 섹터" in rot:
-        c, b = rot["경기민감 / 방어 섹터"], rot["동일가중 / 시총가중"]
-        L1 = [{1: "경기민감 섹터가 방어 섹터를 계속 앞섬", 2: "경기민감 섹터가 다시 방어 섹터를 앞섬",
-               3: "방어 섹터가 다시 경기민감 섹터를 앞섬", 4: "방어 섹터가 경기민감 섹터를 계속 앞섬"}[c["st"]]
-              + f" (1M {pc(c['m1'])}, 3M {pc(c['m3'])})",
-              f"강한 섹터: {names(S[:2])}", f"약한 섹터: {names(S[:-3:-1])}"]
-        if abs(b["m1"]) >= 0.01:
-            L1.append("초대형주가 평균 종목보다 강함" if b["m1"] < 0 else "초대형주보다 나머지 종목이 강함")
-        out.append(("큰 흐름", L1))
-        tags.append("경기민감 우위" if c["st"] < 3 else "방어 우위")
-    ch = {}                                                     # new label → sectors that moved there in the last 5 sessions
-    for x in S:
-        if x["since"] < W1 and x["prev"] != x["st"]:
-            ch.setdefault(x["st"], []).append(SEC_KO[x["t"]])
-    if ch:
-        out.append(("이번 주에 바뀐 섹터", [f"{TREND[k]}: {', '.join(v)}" for k, v in sorted(ch.items())]))
-    F = {x["t"]: x for x in B["sec"] if x["f1m"] is not None}
-    f = sorted((x for t, x in F.items() if t in SECTORS), key=lambda x: -x["f1m"])
+    if S:
+        out.append(("섹터", f"최근 1개월 강한 곳은 {names(S[:2])}. 약한 곳은 {names(S[:-3:-1])}"))
+    f = sorted((x for x in B["sec"] if x["t"] in SECTORS and x["f1m"] is not None), key=lambda x: -x["f1m"])
     if len(f) >= 6:
         w = lambda q: ", ".join(f"{SEC_KO[x['t']]} {eok(abs(x['f1m']))[1:]}" for x in q)
         i, o = [x for x in f if x["f1m"] > 0][:2], [x for x in f if x["f1m"] < 0][:-3:-1]
-        L3 = ([f"유입: {w(i)}"] if i else []) + ([f"유출: {w(o)}"] if o else [])
-        etc = [f"{n} {eok(F[t]['f1m'])}" for t, n in (("SPY", "S&P 500(SPY)"), ("GLD", "금(GLD)")) if t in F]
-        L3 += [", ".join(etc)] if etc else []
-        div = [SEC_KO[x["t"]] for x in f if x["m1"] is not None and x["m1"] > 0.01 and x["fpc"] < -0.01]
-        L3 += [f"시장보다 강한데 자금은 유출: {', '.join(div)}"] if div else []
-        out.append(("ETF 자금 (1개월)", L3))
-    n = next((x for x in B["liq"] if x["id"] == "NET"), None)
-    if n and pd.notna(n["m1"]):
-        k = n["m1"] / n["last"]
-        out.append(("유동성", [f"연준 순유동성 {'증가' if k > 0.005 else '감소' if k < -0.005 else '제자리'}: "
-                            f"{n['last'] / 1000:.2f}조 달러 (1M {n['m1'] * 10:+,.0f}억 달러)"]))
-    return out, tags
+        out.append(("ETF 자금", ". ".join(([f"1개월 유입 1위 {w(i[:1])}"] if i else []) + ([f"유출 1위 {w(o[:1])}"] if o else []))))
+    return out
 
 
 def brief(df):
-    """df: History columns by date (floats) → last US session, headline, takeaways by topic, archive tags, slow layer, regimes"""
+    """df: History columns by date (floats) → last US session, headline, takeaways, archive tags, slow layer"""
     us = df["SPX"].dropna().index
     s0, df = us[-1], df[df.index <= us[-1]]                      # last US session
 
@@ -425,45 +384,28 @@ def brief(df):
     g = lambda c, k="d": xa.loc[c, k] if c in xa.index else float("nan")
     B = big_picture(df, us)
 
-    # correlation regimes — slow-moving, so reported only when the regime changes
-    R = df[[*SECTORS, "SPY"]].loc[us].pct_change(fill_method=None)   # a gap = n/a, not 0%
-    chgs = {c: chg(df[c], c).reindex(us) for c in ("SPX", "UST10Y", "DXY")}
-    reg_sb = lambda x: "채권이 주식 하락을 방어" if x > 0.3 else "주식과 채권이 함께 움직임" if x < -0.3 else "뚜렷한 관계 없음"
-    regime = [("S&P 500 / 10년물 금리", [corr20(chgs["SPX"], chgs["UST10Y"], e) for e in (0, 5, 21)]),
-              ("S&P 500 / 달러지수", [corr20(chgs["SPX"], chgs["DXY"], e) for e in (0, 5, 21)])]
-    if R["SPY"].count() > 60:
-        avg = lambda e: (lambda m: (m.sum().sum() - len(m)) / (len(m) ** 2 - len(m)))(
-            R[list(SECTORS)].iloc[:len(R) - e].iloc[-20:].corr())
-        regime.append(("섹터 간 평균", [avg(e) for e in (0, 5, 21)]))
-
     # ---- last session: headline + short lines
     bp = lambda x: "0bp" if round(x) == 0 else f"{x:+.0f}bp"
     sz, spx, fg, day = g("SPX", "z"), g("SPX"), df["FEAR_GREED"].dropna(), []
     tone = ("급락" if sz <= -2 else "위험회피 장세" if sz <= -0.75 else "큰 방향성 없는 하루" if sz < 0.75
             else "위험선호 장세" if sz < 2 else "강한 랠리")
     dd = df["SPX"].dropna().iloc[-1] / df["SPX"].dropna().iloc[-252:].max() - 1
-    head = (tone, f"S&P 500 {pc(spx)}, 나스닥 {pc(g('NASDAQ'))}." + (f" S&P 500은 52주 고점보다 {abs(dd):.0%} 낮은 수준입니다." if dd <= -0.05 else ""))
+    head = (tone, f"NASDAQ {pc(g('NASDAQ'))}, S&P 500 {pc(spx)}." + (f" S&P 500은 52주 고점보다 {abs(dd):.0%} 낮은 수준입니다." if dd <= -0.05 else ""))
     d2, d10, tags = g("UST2Y"), g("UST10Y"), []
     if pd.notna(d2) and pd.notna(d10):
         lvl, slope = (d2 + d10) / 2, d10 - d2
         shape = ("금리 변동 미미" if abs(lvl) < 1 and abs(slope) < 2 else
                  f"금리 전반적으로 {'하락' if lvl < 0 else '상승'}" if abs(slope) < 2 else
                  ("불" if lvl < 0 else "베어") + (" 스티프닝" if slope > 0 else " 플래트닝"))
-        day.append(f"{shape}: 2년물 {bp(d2)}, 10년물 {bp(d10)}")
+        day.append(f"{shape} (2년물 {bp(d2)}, 10년물 {bp(d10)})")
         tags.append(shape)
     if len(fg) > 1 and (fg.iloc[-1] < 25 or fg.iloc[-1] > 75 or abs(fg.iloc[-1] - fg.iloc[-2]) >= 10):
-        day.append(f"투자심리: Fear & Greed {fg.iloc[-2]:.0f} → {fg.iloc[-1]:.0f}"
+        day.append(f"Fear & Greed {fg.iloc[-2]:.0f} → {fg.iloc[-1]:.0f}"
                    + (" (극단적 공포)" if fg.iloc[-1] < 25 else " (극단적 탐욕)" if fg.iloc[-1] > 75 else ""))
     xo = xa.drop(index=["SPX", "NASDAQ", "SOX"], errors="ignore")
     xo = xo[xo.z.abs() >= 1.5].reindex(xo.z.abs().sort_values(ascending=False).index).dropna().head(2)
     if len(xo):
         big = [f"{KO[c]} {bp(x['d']) if c.startswith('UST') else pc(x['d'])}" for c, x in xo.iterrows()]
-        day.append("평소보다 크게 움직인 자산: " + ", ".join(big))
+        day.append("평소보다 크게 움직인 자산은 " + ", ".join(big))
         tags.append(big[0])
-    if pd.notna(regime[0][1][0]) and reg_sb(regime[0][1][0]) != reg_sb(regime[0][1][1]):
-        day.append(f"주식과 채권의 관계 변화: {reg_sb(regime[0][1][0])} (상관 {regime[0][1][1]:+.2f} → {regime[0][1][0]:+.2f})")
-    for name, (now, _, m1) in regime[1:]:
-        if pd.notna(now) and pd.notna(m1) and abs(now - m1) >= 0.25:
-            day.append(f"한 달 새 상관 변화: {name} {m1:+.2f} → {now:+.2f}")
-    big, btags = big_lines(B)
-    return s0, head, big + ([("지난밤 시장", day)] if day else []), btags + tags, B, regime
+    return s0, head, big_lines(B) + ([("지난밤", ". ".join(day))] if day else []), tags, B

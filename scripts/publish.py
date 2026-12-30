@@ -3,12 +3,14 @@ PC → website. update_monitor.py calls this after every run; it can also be sta
 
   python publish.py --xlsx FILE     build the latest sessions from the workbook and upload the changed data files
   python publish.py --setup         save the GitHub key (first time: also uploads the site code and the full history)
-  python publish.py --code          upload changed site code and rebuild the full history
+  python publish.py --code          rebuild the full history as well
+
+Site code changed on this PC is uploaded too; code edited on github.com is brought back to the PC. index.html is never touched.
 
 One commit per run through GitHub's API (no git needed). A commit starts the "Daily update" workflow, which puts the
 site online about a minute later. The key is kept outside OneDrive and is never printed or uploaded.
 """
-import argparse, base64, hashlib, os, sys, webbrowser
+import argparse, base64, hashlib, json, os, sys, webbrowser
 from datetime import datetime
 from pathlib import Path
 
@@ -20,7 +22,8 @@ REPO, BRANCH = "yuummy096/market-monitor", "main"
 API = os.environ.get("MM_GITHUB_API", "https://api.github.com")
 ROOT = Path(__file__).resolve().parent.parent
 KEY = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "MarketMonitor" / "github_token.txt"
-CODE = ["app.js", "style.css", "README.md", "requirements.txt", "scripts/build.py", "scripts/monitor.py", "scripts/publish.py"]
+CODE = ["app.js", "style.css", "README.md", "requirements.txt", "scripts/build.py", "scripts/monitor.py", "scripts/flow.py", "scripts/themes.py", "scripts/publish.py"]
+SEEN = KEY.parent / "site_code.json"                            # code versions after the last sync → tells which side changed
 NEW_KEY = ("https://github.com/settings/personal-access-tokens/new?name=market-monitor-pc&description=PC+to+website"
            "&target_name=yuummy096&expires_in=365&contents=write")
 
@@ -75,7 +78,21 @@ def publish(key, xlsx, code=False):
     base = call("GET", f"/git/commits/{head}", key)["tree"]["sha"]
     online = {x["path"]: x["sha"] for x in call("GET", f"/git/trees/{base}?recursive=1", key)["tree"] if x["type"] == "blob"}
 
-    code = code or "scripts/publish.py" not in online           # first upload from this PC → code and history too
+    seen, send, clash = json.loads(SEEN.read_text()) if SEEN.exists() else {}, [], []
+    for f in CODE:
+        mine, theirs = sha(body(ROOT / f)), online.get(f)
+        if mine == theirs:
+            continue
+        if theirs and f in seen and theirs != seen[f]:          # edited on github.com since the last run
+            if mine == seen[f]:
+                (ROOT / f).write_bytes(base64.b64decode(call("GET", f"/git/blobs/{theirs}", key)["content"]))
+                print(f"  {f}: GitHub에서 고친 내용을 PC로 가져왔습니다")
+            else:
+                clash.append(f)                                 # stays a clash until one side matches the other
+                print(f"  ⚠ {f}: PC와 GitHub에서 모두 바뀌어 GitHub 버전을 그대로 둡니다")
+        else:
+            send.append(f)
+    code = code or any(f.startswith("scripts/") and f != "scripts/publish.py" for f in send)   # calculations changed → redo the history
     for path, s in online.items():                              # start from what is online (the cloud run may have added days)
         p = ROOT / path
         if path.startswith("data/") and path.endswith(".js") and ".." not in path and not (p.exists() and sha(body(p)) == s):
@@ -83,9 +100,11 @@ def publish(key, xlsx, code=False):
             p.write_bytes(base64.b64decode(call("GET", f"/git/blobs/{s}", key)["content"]))
     build.update(xlsx, 260 if code else build.REBUILD)
 
-    data = [p.relative_to(ROOT).as_posix() for p in [build.DATA / "index.js", build.DATA / "latest.js", *sorted(build.DAYS.glob("*.js"))]]
-    todo = [f for f in data + (CODE if code else []) if sha(body(ROOT / f)) != online.get(f)]
+    data = [p.relative_to(ROOT).as_posix() for p in [build.DATA / "index.js", build.DATA / "latest.js", build.DATA / "history.js", *sorted(build.DAYS.glob("*.js"))]]
+    todo = [f for f in data + send if sha(body(ROOT / f)) != online.get(f)]
+    done = lambda: SEEN.write_text(json.dumps({f: seen[f] if f in clash else sha(body(ROOT / f)) for f in CODE})) if KEY.exists() else None
     if not todo:
+        done()
         return 0
     title = f"PC update {datetime.now():%Y-%m-%d %H:%M}"
     try:                                                        # all files in one request
@@ -100,6 +119,7 @@ def publish(key, xlsx, code=False):
         call("POST", "graphql", key, query="mutation($i: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $i) { commit { oid } } }",
              variables={"i": {"branch": {"repositoryNameWithOwner": REPO, "branchName": BRANCH}, "expectedHeadOid": head, "message": {"headline": title},
                               "fileChanges": {"additions": [dict(path=f, contents=base64.b64encode(body(ROOT / f)).decode()) for f in todo]}}})
+    done()
     return len(todo)
 
 
