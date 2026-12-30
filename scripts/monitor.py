@@ -24,7 +24,7 @@ SERIES = {
     "UST2Y": ("treasury", "2 Yr", 1), "UST5Y": ("treasury", "5 Yr", 1),
     "UST10Y": ("treasury", "10 Yr", 1), "UST30Y": ("treasury", "30 Yr", 1),
     "DXY": ("yahoo", "DX-Y.NYB", 1), "USDKRW": ("yahoo", "KRW=X", 1),
-    "USDJPY": ("yahoo", "JPY=X", 1), "EURUSD": ("yahoo", "EURUSD=X", 1),
+    "USDJPY": ("yahoo", "JPY=X", 1), "EURUSD": ("yahoo", "EURUSD=X", 1), "USDCNY": ("ecb", "CNY", 1),
     "WTI": ("yahoo", "CL=F", 1), "GOLD": ("yahoo", "GC=F", 1),
     "SILVER": ("yahoo", "SI=F", 1), "COPPER": ("yahoo", "HG=F", 1),
     "FED_ASSETS": ("fred", "WALCL", 1e-3), "TGA": ("fred", "WDTGAL", 1e-3),             # $mn → $bn
@@ -52,7 +52,7 @@ SEC_KO = {"XLK": "기술", "XLC": "커뮤니케이션", "XLY": "경기소비재"
           "XLE": "에너지", "XLV": "헬스케어", "XLP": "필수소비재", "XLU": "유틸리티", "XLRE": "부동산"}
 KO = {"NASDAQ": "NASDAQ", "SPX": "S&P 500", "SX5E": "EURO STOXX 50", "NIKKEI": "NIKKEI 225", "TAIEX": "TAIEX", "SOX": "PHLX Semis (SOX)",
       "UST2Y": "2Y Treasury Yield", "UST5Y": "5Y Treasury Yield", "UST10Y": "10Y Treasury Yield", "UST30Y": "30Y Treasury Yield",
-      "DXY": "US Dollar Index", "USDKRW": "USD/KRW", "USDJPY": "USD/JPY", "EURUSD": "EUR/USD",
+      "DXY": "US Dollar Index", "USDKRW": "USD/KRW", "USDJPY": "USD/JPY", "EURUSD": "EUR/USD", "USDCNY": "USD/CNY",
       "WTI": "WTI Crude Oil", "GOLD": "Gold", "SILVER": "Silver", "COPPER": "Copper", "FEAR_GREED": "Fear & Greed"}
 TIMEOUT, BUDGET = (5, 20), 90            # per request (connect, read) · hard cap for the whole fetch (s)
 ZOUT, CONFIRM = 2.0, 5                   # outlier |z| ≥ 2 · a trend label changes only after 5 sessions in a row
@@ -166,6 +166,14 @@ def treasury(ids, start):
     return {c: df[c].dropna() for c in ids}
 
 
+def ecb(ids, start):
+    """ECB reference rates, set at 14:15 CET on every ECB business day (Yahoo's USD/CNY often stands still for days)"""
+    j = get(f"https://api.frankfurter.dev/v1/{start:%Y-%m-%d}..", params={"base": "USD", "symbols": ",".join(ids)}).json()
+    df = pd.DataFrame(j["rates"]).T
+    df.index = pd.to_datetime(df.index)
+    return {c: df[c].dropna() for c in ids}
+
+
 def cnn(start):
     j = get(f"https://production.dataviz.cnn.io/index/fearandgreed/graphdata/{start:%Y-%m-%d}").json()
     snap = pd.Timestamp(j["fear_and_greed"]["timestamp"]).tz_convert(ET).tz_localize(None).normalize()
@@ -236,6 +244,7 @@ def fetch(st):
         return ssga(t, st["ssga"])
     jobs = {"yahoo": prices,
             "treasury": lambda: treasury(ids["treasury"], st["treasury"]),
+            "ecb": lambda: ecb(ids["ecb"], st["ecb"]),
             "cnn": lambda: cnn(st["cnn"])}
     for t in FUNDS:
         jobs[f"ssga {t}"] = lambda t=t: flows(t)

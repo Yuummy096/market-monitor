@@ -29,7 +29,7 @@ REBUILD = 6                                                     # sessions re-ch
 GROUPS = {"Equities": ["NASDAQ", "SPX", "SOX", "SX5E", "NIKKEI", "TAIEX"],
           "Commodities": ["WTI", "GOLD", "SILVER", "COPPER"],
           "US Treasuries": ["UST2Y", "UST5Y", "UST10Y", "UST30Y"],
-          "FX": ["DXY", "USDKRW", "USDJPY", "EURUSD"],
+          "FX": ["DXY", "USDKRW", "USDJPY", "USDCNY", "EURUSD"],
           "Sentiment": ["FEAR_GREED"]}
 LIQ = {"NET": "순유동성", "FED_ASSETS": "연준 자산", "TGA": "재무부 계좌 (TGA)", "RRP": "역레포 (RRP)"}
 LABEL = m.KO
@@ -203,7 +203,7 @@ def from_xlsx(path):
 
 def from_web():
     start = pd.Timestamp.now().normalize() - pd.Timedelta(days=760)
-    raw, errors, took, stuck = m.fetch({k: start for k in ("yahoo", "treasury", "fred", "cnn", "ssga")})
+    raw, errors, took, stuck = m.fetch({k: start for k in ("yahoo", "treasury", "ecb", "fred", "cnn", "ssga")})
     now = pd.Timestamp.now(tz=m.ET)                             # up to the last completed US session
     cutoff = (now.normalize() - pd.Timedelta(days=0 if now.hour >= 17 else 1)).tz_localize(None)
     cols = {}

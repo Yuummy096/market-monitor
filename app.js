@@ -288,6 +288,6 @@ addEventListener("keydown", e => {                                 // ← / → 
   if (a && a.hasAttribute("href")) location.hash = a.getAttribute("href");
 });
 Promise.allSettled(["index", "latest", "notes", "history"].map(f => load(`data/${f}.js`))).then(() => {
-  $("#foot").textContent = "데이터: Yahoo Finance, 미 재무부, State Street, 연방준비제도(FRED), CNN Fear & Greed. 참고용이며 투자 권유가 아닙니다.";
+  $("#foot").textContent = "데이터: Yahoo Finance, 미 재무부, ECB 기준 환율(USD/CNY), State Street, 연방준비제도(FRED), CNN Fear & Greed. 참고용이며 투자 권유가 아닙니다.";
   route();
 });
