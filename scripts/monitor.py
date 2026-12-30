@@ -1,15 +1,18 @@
 """
 Market data + brief logic, shared by the website build.
-Same calculations as the local update_monitor.py (Excel + Telegram): sector flow signal, z-scores,
-correlation regimes, key takeaways (written in Korean here). No tokens in this file: secrets come from environment variables only.
+Same calculations as update_monitor.py (Excel + Telegram on the PC): 1W/1M/3M trends of sectors and cross-asset
+pairs, ETF net flows, Fed liquidity, z-scores, correlations. Takeaways are written in Korean here.
+Change a rule in one file → change it in the other. No tokens in this file: secrets come from environment variables only.
 """
-import io, os, time
+import io, math, os, time
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
+from threading import Event
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
+from openpyxl import load_workbook
 
 ET = ZoneInfo("America/New_York")
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0 Safari/537.36"}
@@ -20,7 +23,6 @@ SERIES = {
     "SX5E": ("yahoo", "^STOXX50E", 1), "NIKKEI": ("yahoo", "^N225", 1), "TAIEX": ("yahoo", "^TWII", 1),
     "UST2Y": ("treasury", "2 Yr", 1), "UST5Y": ("treasury", "5 Yr", 1),
     "UST10Y": ("treasury", "10 Yr", 1), "UST30Y": ("treasury", "30 Yr", 1),
-    "HY_OAS": ("fred", "BAMLH0A0HYM2", 100), "IG_OAS": ("fred", "BAMLC0A0CM", 100),      # % → bp
     "DXY": ("yahoo", "DX-Y.NYB", 1), "USDKRW": ("yahoo", "KRW=X", 1),
     "USDJPY": ("yahoo", "JPY=X", 1), "EURUSD": ("yahoo", "EURUSD=X", 1),
     "WTI": ("yahoo", "CL=F", 1), "GOLD": ("yahoo", "GC=F", 1),
@@ -32,23 +34,29 @@ SECTORS = {"XLK": "Technology", "XLC": "Comm. Services", "XLY": "Cons. Discretio
            "XLI": "Industrials", "XLB": "Materials", "XLE": "Energy", "XLV": "Health Care",
            "XLP": "Cons. Staples", "XLU": "Utilities", "XLRE": "Real Estate"}
 DEFENSIVE = {"XLV", "XLP", "XLU", "XLRE"}
-for t in [*SECTORS, "SPY", "RSP", "IWM"]:                       # ETF close + volume (volume → flow proxy)
-    SERIES[t], SERIES[f"{t}_VOL"] = ("yahoo", t, 1), ("yahoo", f"{t}|vol", 1)
+for t in [*SECTORS, "SPY", "RSP", "IWM"]:
+    SERIES[t] = ("yahoo", t, 1)
+FUNDS = [*SECTORS, "SPY", "GLD"]                                # State Street ETFs → daily net flow and fund size ($mn)
+for t in FUNDS:
+    SERIES[f"{t}_FLOW"], SERIES[f"{t}_AUM"] = ("ssga", f"{t}|flow", 1), ("ssga", f"{t}|aum", 1)
+SSGA = ["https://www.ssga.com/us/en/intermediary/library-content/products/fund-data/etfs/us/navhist-us-en-{}.xlsx",
+        "https://www.ssga.com/library-content/products/fund-data/etfs/us/navhist-us-en-{}.xlsx"]
 
 NAME = {"SPX": "S&P 500", "NASDAQ": "Nasdaq", "SOX": "SOX", "SX5E": "Euro Stoxx 50", "NIKKEI": "Nikkei",
-        "TAIEX": "TAIEX", "UST2Y": "UST 2Y", "UST10Y": "UST 10Y", "UST30Y": "UST 30Y", "HY_OAS": "HY OAS",
+        "TAIEX": "TAIEX", "UST2Y": "UST 2Y", "UST10Y": "UST 10Y", "UST30Y": "UST 30Y", 
         "DXY": "DXY", "USDKRW": "USD/KRW", "USDJPY": "USD/JPY", "EURUSD": "EUR/USD", "WTI": "WTI",
         "GOLD": "Gold", "SILVER": "Silver", "COPPER": "Copper"}
-# Korean labels for the website and takeaways (the English ones above are only used in the Telegram images)
+# Korean labels for the website and takeaways
 SEC_KO = {"XLK": "기술", "XLC": "커뮤니케이션", "XLY": "경기소비재", "XLF": "금융", "XLI": "산업재", "XLB": "소재",
           "XLE": "에너지", "XLV": "헬스케어", "XLP": "필수소비재", "XLU": "유틸리티", "XLRE": "부동산"}
 KO = {"SPX": "S&P 500", "NASDAQ": "나스닥", "SOX": "SOX 반도체", "SX5E": "유로스톡스 50", "NIKKEI": "닛케이", "TAIEX": "대만 TAIEX",
-      "UST2Y": "미국채 2년", "UST5Y": "미국채 5년", "UST10Y": "미국채 10년", "UST30Y": "미국채 30년", "HY_OAS": "HY 스프레드",
-      "IG_OAS": "IG 스프레드", "DXY": "달러지수 DXY", "USDKRW": "USD/KRW", "USDJPY": "USD/JPY", "EURUSD": "EUR/USD",
+      "UST2Y": "미국채 2년", "UST5Y": "미국채 5년", "UST10Y": "미국채 10년", "UST30Y": "미국채 30년", 
+      "DXY": "달러지수 DXY", "USDKRW": "USD/KRW", "USDJPY": "USD/JPY", "EURUSD": "EUR/USD",
       "WTI": "WTI 원유", "GOLD": "금", "SILVER": "은", "COPPER": "구리", "FEAR_GREED": "Fear & Greed"}
-ALERT = {"Equity–USD (SPX vs DXY)": "S&P 500과 달러", "Avg sector correlation": "섹터 간 평균"}
-TIMEOUT, BUDGET = (5, 20), 60            # per request (connect, read) · hard cap for the whole fetch (s)
-RELVOL, XS, ZOUT = 1.3, 0.005, 2.0       # flow signal: rel. volume ≥1.3× and ≥±0.5pp vs SPY · outlier |z| ≥ 2
+TIMEOUT, BUDGET = (5, 20), 90            # per request (connect, read) · hard cap for the whole fetch (s)
+ZOUT, CONFIRM = 2.0, 5                   # outlier |z| ≥ 2 · a trend label changes only after 5 sessions in a row
+W1, M1, M3 = 5, 21, 63                  # 1W / 1M / 3M in trading sessions
+TREND = {1: "강세", 2: "회복", 3: "둔화", 4: "약세"}   # (3M, 1M) signs: ++  −+  +−  −−
 
 
 # ================================================================ fetch
@@ -166,14 +174,70 @@ def cnn(start):
     return {"": s}
 
 
+def ssga(t, start):
+    """State Street's NAV-history file (date, NAV, shares outstanding, net assets; full history in every download)
+    net flow = (shares − previous shares) × NAV, in $mn. Share splits are taken out, they are not flows."""
+    for i, u in enumerate(SSGA):
+        try:
+            b = get(u.format(t.lower()), timeout=(4, 15)).content
+            if b[:2] != b"PK":
+                raise RuntimeError("no Excel file returned")
+            break
+        except Exception:
+            if i == len(SSGA) - 1:
+                raise
+    ws = load_workbook(io.BytesIO(b), read_only=True, data_only=True).worksheets[0]
+    ws.reset_dimensions()
+    num = lambda v: pd.to_numeric(str(v).replace(",", "").replace("$", ""), errors="coerce")
+    hdr, rows, stop = None, [], pd.Timestamp(start) - pd.Timedelta(days=10)
+    for v in ws.iter_rows(values_only=True):
+        if hdr is None:
+            names = [str(x).strip().lower() for x in v]
+            if "date" in names:
+                hdr = [names.index("date"), next(k for k, n in enumerate(names) if n.startswith("nav")),
+                       next(k for k, n in enumerate(names) if n.startswith("shares"))]
+            continue
+        if len(v) <= max(hdr) or v[hdr[0]] is None:
+            continue
+        d = v[hdr[0]] if isinstance(v[hdr[0]], datetime) else pd.to_datetime(str(v[hdr[0]]), format="%d-%b-%Y", errors="coerce")
+        if pd.isna(d):
+            continue
+        rows.append((pd.Timestamp(d), num(v[hdr[1]]), num(v[hdr[2]])))
+        if d < stop and rows[0][0] > rows[-1][0]:               # newest first → older rows not needed
+            break
+    df = pd.DataFrame(rows, columns=["d", "nav", "sh"]).dropna().drop_duplicates("d").set_index("d").sort_index()
+    df = df[(df.nav > 0) & (df.sh > 0)]
+    if len(df) < 2:
+        raise RuntimeError("file layout not recognised")
+    if df.sh.median() < 1e5:                                    # quoted in millions
+        df["sh"] *= 1e6
+    jump = df.nav.shift() / df.nav                              # NAV ÷2 overnight = 2:1 split
+    k = [min((x for n in (1.5, 2, 3, 4, 5, 8, 10) for x in (n, 1 / n)), key=lambda x: abs(math.log(x / j)))
+         if j > 1.4 or j < 0.7 else 1 for j in jump.fillna(1)]
+    return {f"{t}|flow": ((df.sh - df.sh.shift() * k) * df.nav / 1e6).dropna(), f"{t}|aum": df.sh * df.nav / 1e6}
+
+
 def fetch(st):
     """every request in parallel, hard-capped at BUDGET seconds — a slow/dead source is skipped, not waited on"""
     ids = {}
     for src, sid, _ in SERIES.values():
         ids.setdefault(src, []).append(sid)
-    jobs = {"yahoo": lambda: yahoo(ids["yahoo"], st["yahoo"]),
+    yahoo_done = Event()                                        # the 13 State Street files are large → wait for the prices first
+
+    def prices():
+        try:
+            return yahoo(ids["yahoo"], st["yahoo"])
+        finally:
+            yahoo_done.set()
+
+    def flows(t):
+        yahoo_done.wait(40)
+        return ssga(t, st["ssga"])
+    jobs = {"yahoo": prices,
             "treasury": lambda: treasury(ids["treasury"], st["treasury"]),
             "cnn": lambda: cnn(st["cnn"])}
+    for t in FUNDS:
+        jobs[f"ssga {t}"] = lambda t=t: flows(t)
     if os.environ.get("FRED_API_KEY"):   # keyless CSV never worked → skip
         for sid in ids["fred"]:
             jobs[f"fred {sid}"] = lambda sid=sid: fred(sid, st["fred"])
@@ -199,7 +263,11 @@ def fetch(st):
     if YAHOO_MISS:
         errors.append(f"yahoo: no data for {', '.join(YAHOO_MISS)} (previous values kept)")
     fred_bad = [n.split()[1] for n in failed if n.startswith("fred")]
-    errors += [f"{n}: {e}" for n, e in failed.items() if not n.startswith("fred")]
+    etf_bad = [n for n in failed if n.startswith("ssga")]
+    errors += [f"{n}: {e}" for n, e in failed.items() if not n.startswith(("fred", "ssga"))]
+    if etf_bad:
+        errors.append(f"ETF flows {len(etf_bad)}/{len(FUNDS)} failed: {', '.join(n.split()[1] for n in etf_bad)} "
+                      f"({failed[etf_bad[0]].splitlines()[0]})")
     if fred_bad:                                                # one line, not one per series
         errors.append(f"FRED {len(fred_bad)}/{len(ids['fred'])} failed ({failed[f'fred {fred_bad[0]}'].splitlines()[0]})")
     src_t = {}
@@ -216,7 +284,7 @@ def chg(s, col):
     s = s.dropna()
     if col.startswith("UST"):
         return s.diff() * 100
-    return s.diff() if col in ("HY_OAS", "FEAR_GREED") else s.pct_change(fill_method=None)
+    return s.diff() if col == "FEAR_GREED" else s.pct_change(fill_method=None)
 
 
 def z(c):
@@ -234,171 +302,168 @@ def corr20(a, b, end=0):
     return j.iloc[-20:].corr().iloc[0, 1]
 
 
+def trend(r):
+    """r: log relative price → 1W/1M/3M change, confirmed trend, trend it is moving to, sessions since the last change.
+    The label changes only after CONFIRM sessions in a row, so a one-day swing around zero does not flip it."""
+    r = r.dropna()
+    if len(r) <= M3 + CONFIRM:
+        return None
+    a, b = r.diff(M1).dropna(), r.diff(M3).dropna()
+    raw = [1 if x > 0 and y > 0 else 2 if x > 0 else 3 if y > 0 else 4 for x, y in zip(a.reindex(b.index), b)]
+    cur = prev = raw[0]
+    run, since = 0, 0
+    for i, x in enumerate(raw):
+        run = run + 1 if i and x == raw[i - 1] else 1
+        since += 1
+        if run >= CONFIRM and x != cur:
+            prev, cur, since = cur, x, 0
+    ch = lambda n: math.exp(r.iloc[-1] - r.iloc[-1 - n]) - 1
+    return dict(w1=ch(W1), m1=ch(M1), m3=ch(M3), st=cur, nxt=raw[-1] if raw[-1] != cur else 0, prev=prev, since=since, run=run)
+
+
+def big_picture(df, us):
+    """the slow layer: sector and cross-asset rotation, ETF net flows, Fed liquidity"""
+    s0, P = us[-1], df.loc[us].ffill()
+    lg = lambda c: c.map(lambda v: math.log(v) if v > 0 else float("nan"))
+    P = P[[*SECTORS, "SPY", "RSP", "IWM", "SPX", "SOX", "SX5E", "NIKKEI", "EURUSD", "USDJPY", "GOLD", "COPPER"]].apply(lg)
+
+    sec, blank = [], dict(w1=None, m1=None, m3=None, st=0, nxt=0, prev=0, since=999, run=0)
+    for t in FUNDS:
+        x = dict(t=t, r1=float("nan"), f1w=None, f1m=None, fpc=None, fdate=None, was=None, **blank)
+        if t in P and pd.notna(df[t].get(s0)):
+            x["r1"] = math.exp(P[t].iloc[-1] - P[t].iloc[-2]) - 1
+        if t in SECTORS:
+            r = P[t] - P["SPY"]
+            x.update(trend(r) or {})
+            if x["st"]:                                         # (3M, 1M) one week ago, for the sector map
+                x["was"] = [math.exp(r.iloc[-1 - W1] - r.iloc[-1 - W1 - n]) - 1 for n in (M3, M1)]
+        f, aum = df[f"{t}_FLOW"].dropna(), df[f"{t}_AUM"].dropna()
+        if len(f) >= M1 and len(aum) and (s0 - f.index[-1]).days <= 7:
+            x.update(f1w=f.iloc[-W1:].sum(), f1m=f.iloc[-M1:].sum(), fpc=f.iloc[-M1:].sum() / aum.iloc[-1], fdate=f.index[-1])
+        sec.append(x)
+    sec.sort(key=lambda x: (x["t"] not in SECTORS, -(x["m1"] if x["m1"] is not None else -9)))
+
+    cyc = P[[t for t in SECTORS if t not in DEFENSIVE]].mean(axis=1)
+    pairs = {"경기민감 / 방어 섹터": cyc - P[sorted(DEFENSIVE)].mean(axis=1), "반도체 / S&P 500": P.SOX - P.SPX,
+             "소형주 / 대형주": P.IWM - P.SPY, "동일가중 / 시총가중": P.RSP - P.SPY,
+             "유럽 / 미국 (달러 기준)": P.SX5E + P.EURUSD - P.SPX, "일본 / 미국 (달러 기준)": P.NIKKEI - P.USDJPY - P.SPX,
+             "금 / S&P 500": P.GOLD - P.SPX, "구리 / 금": P.COPPER - P.GOLD}
+    rot = {k: x for k, x in ((k, trend(r)) for k, r in pairs.items()) if x}
+
+    # weekly Fed figures come out the day after their date → a session only uses what was already published
+    pub = lambda c: df[c].dropna()[lambda q: q.index < s0] if c != "RRP" else df[c].dropna()
+    L_ = {c: pub(c) for c in ("FED_ASSETS", "TGA", "RRP")}
+    net = pd.concat([L_["FED_ASSETS"], L_["TGA"], L_["RRP"]], axis=1).dropna()
+    L_["NET"] = net.iloc[:, 0] - net.iloc[:, 1] - net.iloc[:, 2]
+    ago = lambda q, off: (lambda p: p.iloc[-1] if len(p) else float("nan"))(q[q.index <= q.index[-1] - off])
+    liq = [dict(id=c, good=good, last=q.iloc[-1], date=q.index[-1], w1=q.iloc[-1] - ago(q, pd.Timedelta(days=7)),
+                m1=q.iloc[-1] - ago(q, pd.DateOffset(months=1)), m3=q.iloc[-1] - ago(q, pd.DateOffset(months=3)))
+           for c, good in (("NET", 1), ("FED_ASSETS", 1), ("TGA", -1), ("RRP", -1))
+           for q in [L_[c]] if len(q) > 1 and (s0 - q.index[-1]).days <= 21]
+    return dict(sec=sec, rot=rot, liq=liq)
+
+
+def eok(x):
+    """$mn → 억 달러 text"""
+    v = round(x / 100, 1) if abs(x) < 1000 else round(x / 100)
+    return f"{v:+,}억 달러" if v else "0"
+
+
+def big_lines(B):
+    """takeaways for the slow layer: [(topic, [short lines])], short tags for the archive"""
+    out, tags, rot = [], [], B["rot"]
+    S = [x for x in B["sec"] if x["t"] in SECTORS and x["st"]]
+    names = lambda q: ", ".join(f"{SEC_KO[x['t']]} {pc(x['m1'])}" for x in q)
+    if S and "경기민감 / 방어 섹터" in rot:
+        c, b = rot["경기민감 / 방어 섹터"], rot["동일가중 / 시총가중"]
+        L1 = [{1: "경기민감 섹터가 방어 섹터를 계속 앞섬", 2: "경기민감 섹터가 다시 방어 섹터를 앞섬",
+               3: "방어 섹터가 다시 경기민감 섹터를 앞섬", 4: "방어 섹터가 경기민감 섹터를 계속 앞섬"}[c["st"]]
+              + f" (1M {pc(c['m1'])}, 3M {pc(c['m3'])})",
+              f"강한 섹터: {names(S[:2])}", f"약한 섹터: {names(S[:-3:-1])}"]
+        if abs(b["m1"]) >= 0.01:
+            L1.append("초대형주가 평균 종목보다 강함" if b["m1"] < 0 else "초대형주보다 나머지 종목이 강함")
+        out.append(("큰 흐름", L1))
+        tags.append("경기민감 우위" if c["st"] < 3 else "방어 우위")
+    ch = {}                                                     # new label → sectors that moved there in the last 5 sessions
+    for x in S:
+        if x["since"] < W1 and x["prev"] != x["st"]:
+            ch.setdefault(x["st"], []).append(SEC_KO[x["t"]])
+    if ch:
+        out.append(("이번 주에 바뀐 섹터", [f"{TREND[k]}: {', '.join(v)}" for k, v in sorted(ch.items())]))
+    F = {x["t"]: x for x in B["sec"] if x["f1m"] is not None}
+    f = sorted((x for t, x in F.items() if t in SECTORS), key=lambda x: -x["f1m"])
+    if len(f) >= 6:
+        w = lambda q: ", ".join(f"{SEC_KO[x['t']]} {eok(abs(x['f1m']))[1:]}" for x in q)
+        i, o = [x for x in f if x["f1m"] > 0][:2], [x for x in f if x["f1m"] < 0][:-3:-1]
+        L3 = ([f"유입: {w(i)}"] if i else []) + ([f"유출: {w(o)}"] if o else [])
+        etc = [f"{n} {eok(F[t]['f1m'])}" for t, n in (("SPY", "S&P 500(SPY)"), ("GLD", "금(GLD)")) if t in F]
+        L3 += [", ".join(etc)] if etc else []
+        div = [SEC_KO[x["t"]] for x in f if x["m1"] is not None and x["m1"] > 0.01 and x["fpc"] < -0.01]
+        L3 += [f"시장보다 강한데 자금은 유출: {', '.join(div)}"] if div else []
+        out.append(("ETF 자금 (1개월)", L3))
+    n = next((x for x in B["liq"] if x["id"] == "NET"), None)
+    if n and pd.notna(n["m1"]):
+        k = n["m1"] / n["last"]
+        out.append(("유동성", [f"연준 순유동성 {'증가' if k > 0.005 else '감소' if k < -0.005 else '제자리'}: "
+                            f"{n['last'] / 1000:.2f}조 달러 (1M {n['m1'] * 10:+,.0f}억 달러)"]))
+    return out, tags
+
+
 def brief(df):
-    """df: History columns by date (floats) → (last US session, takeaways, sectors, cross-asset, regimes)"""
+    """df: History columns by date (floats) → last US session, headline, takeaways by topic, archive tags, slow layer, regimes"""
     us = df["SPX"].dropna().index
     s0, df = us[-1], df[df.index <= us[-1]]                      # last US session
 
     # cross-asset: 1D change and z-score (stale series = market closed that day → skipped)
     xa = []
-    for col, name in NAME.items():
+    for col in NAME:
         s = df[col].dropna()
         if len(s) > 60 and s.index[-1] == s0:
             c = chg(s, col)
-            xa.append(dict(col=col, name=name, last=s.iloc[-1], d=c.iloc[-1], z=z(c)))
+            xa.append(dict(col=col, d=c.iloc[-1], z=z(c)))
     xa = pd.DataFrame(xa).set_index("col")
     g = lambda c, k="d": xa.loc[c, k] if c in xa.index else float("nan")
-
-    # sectors: 1D, vs SPY, relative volume, 1M, flow signal
-    R = df[[*SECTORS, "SPY", "RSP", "IWM"]].loc[us].pct_change(fill_method=None)   # a gap = n/a, not 0%
-    sec = []
-    if R["SPY"].count() > 60:
-        for t, name in SECTORS.items():
-            c, v = df[t].dropna(), df[f"{t}_VOL"].dropna()
-            rv = v.iloc[-1] / v.iloc[-21:-1].mean() if len(v) > 21 and v.index[-1] == s0 else float("nan")
-            r1, xs = R[t].iloc[-1], R[t].iloc[-1] - R["SPY"].iloc[-1]
-            m1 = c.iloc[-1] / c[c.index <= s0 - pd.DateOffset(months=1)].iloc[-1] - 1
-            flow = "▲ Inflow" if rv >= RELVOL and xs >= XS else "▼ Outflow" if rv >= RELVOL and xs <= -XS else ""
-            sec.append(dict(t=t, name=name, r1=r1, xs=xs, rv=rv, m1=m1, flow=flow))
-    sec = pd.DataFrame(sec).sort_values("r1", ascending=False) if sec else pd.DataFrame()
+    B = big_picture(df, us)
 
     # correlation regimes — slow-moving, so reported only when the regime changes
+    R = df[[*SECTORS, "SPY"]].loc[us].pct_change(fill_method=None)   # a gap = n/a, not 0%
     chgs = {c: chg(df[c], c).reindex(us) for c in ("SPX", "UST10Y", "DXY")}
-    reg_sb = lambda x: "채권이 주식 하락을 방어" if x > 0.3 else "주식·채권 동반 움직임" if x < -0.3 else "뚜렷한 관계 없음"
-    regime = [("Stock–bond (SPX vs 10Y yield)", [corr20(chgs["SPX"], chgs["UST10Y"], e) for e in (0, 5, 21)]),
-              ("Equity–USD (SPX vs DXY)", [corr20(chgs["SPX"], chgs["DXY"], e) for e in (0, 5, 21)])]
-    if len(sec):
+    reg_sb = lambda x: "채권이 주식 하락을 방어" if x > 0.3 else "주식과 채권이 함께 움직임" if x < -0.3 else "뚜렷한 관계 없음"
+    regime = [("S&P 500 / 10년물 금리", [corr20(chgs["SPX"], chgs["UST10Y"], e) for e in (0, 5, 21)]),
+              ("S&P 500 / 달러지수", [corr20(chgs["SPX"], chgs["DXY"], e) for e in (0, 5, 21)])]
+    if R["SPY"].count() > 60:
         avg = lambda e: (lambda m: (m.sum().sum() - len(m)) / (len(m) ** 2 - len(m)))(
             R[list(SECTORS)].iloc[:len(R) - e].iloc[-20:].corr())
-        regime.append(("Avg sector correlation", [avg(e) for e in (0, 5, 21)]))
+        regime.append(("섹터 간 평균", [avg(e) for e in (0, 5, 21)]))
 
-    # ---- takeaways: ≤5, (headline, one or two short sentences) — same rules as the local script, in Korean
-    words = lambda ts: ", ".join(SEC_KO[t] for t in ts)
+    # ---- last session: headline + short lines
     bp = lambda x: "0bp" if round(x) == 0 else f"{x:+.0f}bp"
-    cands = []
-    sz, spx, fg = g("SPX", "z"), g("SPX"), df["FEAR_GREED"].dropna()
+    sz, spx, fg, day = g("SPX", "z"), g("SPX"), df["FEAR_GREED"].dropna(), []
     tone = ("급락" if sz <= -2 else "위험회피 장세" if sz <= -0.75 else "큰 방향성 없는 하루" if sz < 0.75
             else "위험선호 장세" if sz < 2 else "강한 랠리")
-    tech = g("NASDAQ") - spx
-    rest = [f"S&P 500 {pc(spx)}, 평소 하루 변동폭의 {abs(sz):.1f}배"
-            + (f". 기술주는 시장보다 {'강세' if tech > 0 else '약세'}" if abs(tech) >= 0.005 else "")]
     dd = df["SPX"].dropna().iloc[-1] / df["SPX"].dropna().iloc[-252:].max() - 1
-    if dd <= -0.05:
-        rest.append(f"지수는 52주 고점보다 {abs(dd):.0%} 낮은 수준" + ("으로 조정 국면" if dd <= -0.1 else ""))
-    if len(fg) > 1 and (fg.iloc[-1] < 25 or fg.iloc[-1] > 75):
-        rest.append(f"투자심리는 {'극단적 공포' if fg.iloc[-1] < 25 else '극단적 탐욕'}(Fear & Greed {fg.iloc[-1]:.0f})")
-    elif len(fg) > 1 and abs(fg.iloc[-1] - fg.iloc[-2]) >= 10:
-        rest.append(f"투자심리가 크게 {'개선' if fg.iloc[-1] > fg.iloc[-2] else '악화'}(Fear & Greed {fg.iloc[-2]:.0f} → {fg.iloc[-1]:.0f})")
-    cands.append((tone, ". ".join(rest) + "."))
-    if len(sec):
-        tilt = sec[sec.t.isin(DEFENSIVE)].r1.mean() - sec[~sec.t.isin(DEFENSIVE)].r1.mean()
-        fin, fout = sec[sec.flow.str.contains("In")].t.tolist(), sec[sec.flow.str.contains("Out")].t.tolist()
-        flows = ". ".join(x for x in [fin and f"거래량이 실린 유입: {words(fin)}", fout and f"유출: {words(fout)}"] if x)
-        if abs(tilt) > XS:
-            a, b = ("경기방어주", "경기민감주") if tilt > 0 else ("경기민감주", "경기방어주")
-            cands.append((f"{a} 우위", f"{a}가 {b}보다 {abs(tilt) * 100:.1f}%p 더 좋은 성과" + (f". {flows}" if flows else "") + "."))
-        elif flows:
-            cands.append(("섹터 자금 흐름", flows + ". 방어주와 민감주 사이의 쏠림은 크지 않음."))
-    d2, d10 = g("UST2Y"), g("UST10Y")
+    head = (tone, f"S&P 500 {pc(spx)}, 나스닥 {pc(g('NASDAQ'))}." + (f" S&P 500은 52주 고점보다 {abs(dd):.0%} 낮은 수준입니다." if dd <= -0.05 else ""))
+    d2, d10, tags = g("UST2Y"), g("UST10Y"), []
     if pd.notna(d2) and pd.notna(d10):
         lvl, slope = (d2 + d10) / 2, d10 - d2
         shape = ("금리 변동 미미" if abs(lvl) < 1 and abs(slope) < 2 else
                  f"금리 전반적으로 {'하락' if lvl < 0 else '상승'}" if abs(slope) < 2 else
                  ("불" if lvl < 0 else "베어") + (" 스티프닝" if slope > 0 else " 플래트닝"))
-        sb = ("" if round(d10) == 0 or abs(spx) < 0.001 else ". 주가 하락을 채권이 방어" if spx < 0 and d10 < 0 else ". 주식과 채권이 함께 약세"
-              if spx < 0 else ". 주가와 금리가 함께 상승" if d10 > 0 else ". 주식과 채권이 함께 강세")
-        hy = g("HY_OAS")
-        cands.append((shape, f"2년물 {bp(d2)}, 10년물 {bp(d10)}{sb}"
-                      + (f". HY 스프레드 {abs(hy):.0f}bp {'확대' if hy > 0 else '축소'}" if pd.notna(hy) and abs(hy) >= 5 else "") + "."))
-    alerts = []
-    if pd.notna(regime[0][1][0]) and reg_sb(regime[0][1][0]) != reg_sb(regime[0][1][1]):
-        alerts.append(f"주식과 채권의 관계가 1주 새 '{reg_sb(regime[0][1][0])}' 쪽으로 전환(S&P 500·10년물 금리 상관 "
-                      f"{regime[0][1][1]:+.2f} → {regime[0][1][0]:+.2f})")
-    for name, (now, _, m1) in regime[1:]:
-        if pd.notna(now) and pd.notna(m1) and abs(now - m1) >= 0.25:
-            alerts.append(f"{ALERT[name]} 상관이 1개월 새 {m1:+.2f} → {now:+.2f}")
-    if alerts:
-        cands.append(("상관관계 변화", ". ".join(alerts) + "."))
+        day.append(f"{shape}: 2년물 {bp(d2)}, 10년물 {bp(d10)}")
+        tags.append(shape)
+    if len(fg) > 1 and (fg.iloc[-1] < 25 or fg.iloc[-1] > 75 or abs(fg.iloc[-1] - fg.iloc[-2]) >= 10):
+        day.append(f"투자심리: Fear & Greed {fg.iloc[-2]:.0f} → {fg.iloc[-1]:.0f}"
+                   + (" (극단적 공포)" if fg.iloc[-1] < 25 else " (극단적 탐욕)" if fg.iloc[-1] > 75 else ""))
     xo = xa.drop(index=["SPX", "NASDAQ", "SOX"], errors="ignore")
     xo = xo[xo.z.abs() >= 1.5].reindex(xo.z.abs().sort_values(ascending=False).index).dropna().head(2)
     if len(xo):
-        top, k = xo.iloc[0], xo.index
-        cands.append((f"{KO[k[0]]} {bp(top.d) if k[0].startswith('UST') or k[0] == 'HY_OAS' else pc(top['d'])}",
-                      f"평소 변동성에 비해 가장 크게 움직인 자산({top['z']:+.1f}σ)"
-                      + (f". 그다음은 {KO[k[1]]}({xo.iloc[1]['z']:+.1f}σ)" if len(xo) > 1 else "") + "."))
-    if len(sec):
-        gap = R["RSP"].iloc[-1] - R["SPY"].iloc[-1]
-        if abs(gap) >= 0.005:
-            cands.append(("초대형주 쏠림" if gap < 0 else "지수보다 고른 흐름",
-                          f"동일가중 S&P 500이 시가총액가중보다 {abs(gap) * 100:.1f}%p {'부진' if gap < 0 else '양호'}. "
-                          f"소형주(IWM) {pc(R['IWM'].iloc[-1])}."))
-    lines = cands[:5]
-    return s0, lines, sec, xa, regime
-
-
-# ================================================================ Telegram snapshot (image of the Brief tables)
-def snapshot(s0, sec, xa, regime):
-    """two phone-friendly PNGs: [sectors, cross-asset movers + correlation regimes]"""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    K, Gy, G, Rd, Ln = "#1F2933", "#7B8794", "#1E7B45", "#B42318", "#D9DEE3"
-    sgn = lambda v: Gy if pd.isna(v) else G if v > 0 else Rd if v < 0 else K
-    pct = lambda v: "" if pd.isna(v) else pc(v)
-    RH, FS = 4.4, 13                                             # row height (units, 10 = 1 inch) · font size
-
-    def table(ax, y, title, cols, rows, width):
-        """cols: [(header, x, align)] · rows: [[(text, colour, bold), ...]]"""
-        ax.text(3, y, title, fontsize=FS + 3, fontweight="bold", color=K, va="center")
-        y += 5
-        for h, x, ha in cols:
-            ax.text(x, y, h, fontsize=FS - 2, fontweight="bold", color=Gy, va="center", ha=ha)
-        for row in rows:
-            ax.plot([3, width - 3], [y + RH / 2] * 2, color=Ln, lw=0.8)
-            y += RH
-            for (txt, c, b), (_, x, ha) in zip(row, cols):
-                ax.text(x, y, txt, fontsize=FS, color=c, fontweight="bold" if b else "normal", va="center", ha=ha)
-        ax.plot([3, width - 3], [y + RH / 2] * 2, color=Ln, lw=0.8)
-        return y + RH
-
-    def page(width, height, draw):
-        fig = plt.figure(figsize=(width / 10, height / 10), dpi=170, facecolor="white")
-        ax = fig.add_axes([0, 0, 1, 1])
-        ax.set_xlim(0, width), ax.set_ylim(height, 0), ax.axis("off")
-        ax.text(3, 4, f"US session {s0:%a %d %b %Y}", fontsize=FS - 2, color=Gy, va="center")
-        draw(ax)
-        buf = io.BytesIO()
-        fig.savefig(buf, format="png", facecolor="white")
-        plt.close(fig)
-        return buf.getvalue()
-
-    out = []
-    if len(sec):
-        srows = [[(f"{x.name} ({x.t})", K, False), (pct(x.r1), sgn(x.r1), False), (pct(x.xs), sgn(x.xs), False),
-                  ("" if pd.isna(x.rv) else f"{x.rv:.1f}×", K, bool(x.flow)), (pct(x.m1), sgn(x.m1), False),
-                  (x.flow, G if "In" in x.flow else Rd, True)] for x in sec.itertuples()]
-        cols = [("Sector", 3, "left"), ("1D", 46, "right"), ("vs SPY", 57, "right"), ("Rel Vol", 67, "right"),
-                ("1M", 78, "right"), ("Flow", 81, "left")]
-
-        def draw_sec(ax):
-            y = table(ax, 11, "Sectors (ranked by 1D)", cols, srows, 100)
-            ax.text(3, y, f"Flow = rel. volume ≥ {RELVOL}× 20D avg & ≥ ±{XS:.1%} vs SPY (price-volume proxy)",
-                    fontsize=FS - 4, color=Gy, va="center")
-        out.append(page(100, 22 + RH * (len(srows) + 1) + 3, draw_sec))
-
-    mrows = []
-    for c, x in xa.reindex(xa.z.abs().sort_values(ascending=False).index).head(8).iterrows():
-        bp = c.startswith("UST") or c == "HY_OAS"
-        mrows.append([(x["name"], K, False),
-                      (f"{x['last']:.2f}%" if c.startswith("UST") else f"{x['last']:,.2f}", K, False),
-                      (f"{x['d']:+.0f} bp" if bp else pct(x["d"]), sgn(x["d"]), False),
-                      (f"{x['z']:+.1f}", sgn(x["z"]), abs(x["z"]) >= ZOUT)])
-    grows = [[(n, K, False)] + [("" if pd.isna(v) else f"{v:+.2f}", K, False) for v in vals] for n, vals in regime]
-
-    def draw_x(ax):
-        y = table(ax, 11, "Biggest moves vs own volatility",
-                  [("Asset", 3, "left"), ("Last", 47, "right"), ("1D", 61, "right"), ("z (σ)", 73, "right")], mrows, 76)
-        table(ax, y + 5, "Correlation regimes (20D)",
-              [("Pair", 3, "left"), ("Now", 47, "right"), ("1W ago", 61, "right"), ("1M ago", 73, "right")], grows, 76)
-    out.append(page(76, 11 + 5 + RH * (len(mrows) + 1) + 5 + 5 + RH * (len(grows) + 1) + 5, draw_x))
-    return out
+        big = [f"{KO[c]} {bp(x['d']) if c.startswith('UST') else pc(x['d'])}" for c, x in xo.iterrows()]
+        day.append("평소보다 크게 움직인 자산: " + ", ".join(big))
+        tags.append(big[0])
+    if pd.notna(regime[0][1][0]) and reg_sb(regime[0][1][0]) != reg_sb(regime[0][1][1]):
+        day.append(f"주식과 채권의 관계 변화: {reg_sb(regime[0][1][0])} (상관 {regime[0][1][1]:+.2f} → {regime[0][1][0]:+.2f})")
+    for name, (now, _, m1) in regime[1:]:
+        if pd.notna(now) and pd.notna(m1) and abs(now - m1) >= 0.25:
+            day.append(f"한 달 새 상관 변화: {name} {m1:+.2f} → {now:+.2f}")
+    big, btags = big_lines(B)
+    return s0, head, big + ([("지난밤 시장", day)] if day else []), btags + tags, B, regime
