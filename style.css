@@ -77,6 +77,8 @@ tr.grp:first-child th { padding-top: 8px; }
 
 /* charts */
 .verdict { font-size: 17px; margin: 0 0 22px; } .txt { text-align: left !important; line-height: 1.35; } .odds { margin: 26px 0 8px; } .split { display: flex; gap: 2px; height: 14px; } .split i { min-width: 3px; } .split i:first-child { border-radius: 3px 0 0 3px; } .split i:last-child { border-radius: 0 3px 3px 0; } .key4 b { color: var(--ink); }
+.knife .kb { width: 46%; } .knife .kb i { display: block; height: 12px; border-radius: 0 3px 3px 0; } .knife .now th, .knife .now td { font-weight: 700; }
+table.ref { max-width: 620px; } .ref .txt { padding-left: 18px; }
 tr.sum th, tr.sum td { border-top: 1px solid var(--axis); font-weight: 700; }
 .verdict .badge { font-size: 16px; padding: 2px 11px; margin-right: 10px; }
 .chart { position: relative; touch-action: pan-y; } .chart svg { display: block; } .chart text { fill: var(--soft); font-size: 12px; }

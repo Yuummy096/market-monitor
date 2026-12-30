@@ -2,12 +2,25 @@
 Market regime, the big flow, and what protects a stock portfolio right now. Shared by the website build; the last two
 download their own ~3.5 years of closes.
 
-regime          the score of 매매원칙_매매일지.xlsx, unchanged (+1 / 0 / −1 each): QQQ EMA20 > EMA60 and close > EMA60 / both below,
-                CNN Fear & Greed > 50 / < 20, VIX < 13 / > 22. Sum ≥ +2 uptrend, ≤ −2 downtrend, else sideways.
-                Here a new regime counts only after 3 sessions in a row: same accuracy in 2011–19 and 2020–26, half the
-                label changes (23 → 11 a year). About 510,000 other settings and learned models with 20+ inputs were
-                compared (2026-12-30): what won in one era did not beat this score in the other.
-                Thresholds come from the workbook's backtest: change them there first, then here.
+regime          direction of the QQQ 60-day EMA: average daily change over the last 3 sessions. Made for dip buying: stay out while
+                the market is falling, buy pullbacks once it stops, hold in an uptrend.
+                Above +0.10% a day = uptrend until the slope is back under +0.05%; below −0.10% = downtrend until it is above 0;
+                else sideways. From sideways a 20-day EMA rising more than 0.25% a day already counts as an uptrend (until it falls): marked as
+                early until the 60-day line confirms. A notice comes at half way (HINT), before the regime itself changes.
+                Studied 2026-12-30 on QQQ 2001–2026 and nine other index histories (NASDAQ from 1971, S&P 500 from 1950, KOSPI, Nikkei, DAX ...):
+                - End of a downtrend at slope 0 instead of −0.05%: the low was broken again (2%+ within 60 sessions) in 19% of cases, not
+                  32% (others 26%, not 34%), for a start about 1–2 points higher. About 50 other signals (price, VIX, Fear & Greed, credit,
+                  breadth, correlations) only traded speed against safety along the same line.
+                - The 10Y yield does add something: when it had fallen over the previous 3 months the low was broken in 12% of cases, when it had
+                  risen in 32% (S&P 500 1962–99: 9% and 37%). Shown next to the regime, not part of the rule. Stock–yield and sector
+                  correlations added nothing steady.
+                - Second round, same day: 141 conditions on VIX, Fear & Greed, yields, correlations and credit were allowed to move each threshold, to
+                  switch to faster averages or to change the regime early (about 52,000 settings), plus learned models. Judged on periods left out
+                  of the choice they lowered the score; the best correlation rule was no better than the same signal at random times.
+                  The early uptrend above is what held up: agreement with the visible trends 60.8% → 62.7% on QQQ, better in all 11 other series.
+                - KNIFE: how often a dip (close under the 20-day mean − 1 sd) lost another 7% within 20 sessions.
+                It filters out falling knives; it is no source of profit by itself: dips bought in sideways markets earned about 0% on average.
+                The workbook's own score is still computed (sum), for reference.
 
 risk appetite   four ratios, risky side first: Semis / S&P 500, cyclical / defensive sectors, high-yield bonds / Treasuries,
                 S&P 500 / gold. Each is scaled to equal volatility and averaged into one line. Same four states as the sectors.
@@ -77,28 +90,39 @@ def ema(s, n):
     return e
 
 
+ENTER, HALF, SPAN = 0.001, 0.0005, 3                            # slope per day that starts a trend · half way · sessions averaged
+EARLY = 0.0025                                                  # slope of the 20-day EMA that starts an uptrend early
+
+
 def regime(df):
-    """df: QQQ, VIX, FEAR_GREED by date → score of each indicator, sum and regime (1 up, 0 sideways, −1 down) per US session"""
+    """df: QQQ, VIX, FEAR_GREED by date → slope of the EMA60 and regime (1 up, 0 sideways, −1 down) per US session"""
     c = df["QQQ"].dropna()
     r = pd.DataFrame({"c": c, "e20": ema(c, 20), "e60": ema(c, 60)})
+    r["g"] = np.log(r.e60).diff(SPAN) / SPAN
     for k in ("FEAR_GREED", "VIX"):
         r[k] = df[k].dropna().reindex(df.index).ffill().reindex(c.index)
-    r = r.dropna()
+    r = r.dropna(subset=["g"])
+    r["g20"] = np.log(r.e20).diff(SPAN) / SPAN
+    st, cur, early = [], 0, False                               # cur: verdict of the 60-day line alone
+    for g, g20 in zip(r.g, r.g20):
+        cur = 1 if g > ENTER else -1 if g < -ENTER else 1 if cur == 1 and g > HALF else -1 if cur == -1 and g < 0 else 0
+        early = True if cur == 0 and g20 > EARLY else early and g20 >= 0 and cur != -1
+        st.append(1 if cur == 0 and early else cur)
+    r["st"] = st
+    r["hint"] = np.select([(r.st == 0) & (r.g > HALF), (r.st == 0) & (r.g < -HALF), (r.st == -1) & (r.g > -HALF), (r.st == 1) & (r.g <= HALF)], [1, 2, 3, 4], 0)
+    r["prev"] = r.st.shift().where(r.st != r.st.shift()).ffill()   # the regime before this one
+    r["y3"] = df["UST10Y"].dropna().reindex(df.index).ffill().reindex(c.index).diff(63)   # counted in stock sessions, as in the study
+    r["days"] = r.groupby((r.st != r.st.shift()).cumsum()).cumcount() + 1
+    # for reference: the score of 매매원칙_매매일지.xlsx (+1 / 0 / −1 each)
     sc = lambda up, dn: up.astype(int) - dn.astype(int)
     r["ma"] = sc((r.e20 > r.e60) & (r.c > r.e60), (r.e20 < r.e60) & (r.c < r.e60))
     r["fg"], r["vx"] = sc(r.FEAR_GREED > 50, r.FEAR_GREED < 20), sc(r.VIX < 13, r.VIX > 22)
     r["sum"] = r.ma + r.fg + r.vx
-    r["raw"] = sc(r["sum"] >= 2, r["sum"] <= -2)                # the day's own verdict = the workbook's
-    r["run"] = r.groupby((r.raw != r.raw.shift()).cumsum()).cumcount() + 1
-    r["st"] = r.raw.where(r.run >= HOLD).ffill().fillna(r.raw).astype(int)
-    r["days"] = r.groupby((r.st != r.st.shift()).cumsum()).cumcount() + 1
     return r
 
 
-HOLD = 3
-# what the market really turned out to be on past days with the same sum (2011–2026, %): up, sideways, down, number of days
-ODDS = {-3: (19, 58, 23, 186), -2: (25, 36, 39, 275), -1: (47, 46, 7, 320), 0: (60, 37, 3, 409),
-        1: (67, 31, 2, 988), 2: (74, 24, 2, 1232), 3: (84, 14, 2, 527)}
+KNIFE = {1: (11, 85), 0: (25, 81), -1: (48, 40)}                 # QQQ 2001–2026: % of dips that lost another 7%, number of dips
+HINT = {1: "상승 전환 조짐", 2: "하락 전환 조짐", 3: "하락세 둔화", 4: "60일선은 아직 확인 전"}
 REGIME = {1: "상승추세", 0: "횡보장", -1: "하락추세"}
 
 

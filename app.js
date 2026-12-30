@@ -66,7 +66,7 @@ function lineChart(id, d, o) {
       st += `<rect class="z${Z[b]}" x="${X(b)}" y="${B + 6}" width="${Math.max(1, X(Math.min(i + 1, n)) - X(b))}" height="${strip - 6}"/>`; b = i + 1; }
     const last = s.v.findLastIndex(v => v != null);
     box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="${o.label}">
-      ${o.dom ? band(.2, hi, "good") + band(lo, -.2, "bad") + `<path class="ax" d="M${m.l} ${Y(0)}H${W - m.r}"/>` + [.5, 0, -.5].map(v => `<text class="yl" x="${W - m.r + 5}" y="${Y(v) + 4}">${v ? sg(v, Math.abs(v)) : "0"}</text>`).join("") : ""}
+      ${o.dom ? band(o.cut || .2, hi, "good") + band(lo, -(o.cut || .2), "bad") + `<path class="ax" d="M${m.l} ${Y(0)}H${W - m.r}"/>` + (o.ticks || [.5, 0, -.5]).map(v => `<text class="yl" x="${W - m.r + 5}" y="${Y(v) + 4}">${v ? sg(v, Math.abs(v)) : "0"}</text>`).join("") : ""}
       ${st}<path class="ln" d="${path}"/><circle class="end" cx="${X(last)}" cy="${Y(s.v[last])}" r="4.5"/>${mon}<path class="cross" d=""/></svg><div class="tip" hidden></div>`;
     const tip = box.querySelector(".tip"), cr = box.querySelector(".cross");
     box.onpointermove = box.onpointerdown = e => {
@@ -83,26 +83,27 @@ function lineChart(id, d, o) {
 const redraw = () => Object.values(charts).forEach(f => f());
 addEventListener("resize", () => { clearTimeout(redraw.t); redraw.t = setTimeout(redraw, 120); });
 
-/* ------------------------------------------------------------ market regime (score of the trade journal) */
+/* ------------------------------------------------------------ market regime (slope of the QQQ 60-day EMA) */
 function regime(day) {
-  const G = day.regime; if (!G) return "";
-  const N = { 1: ["상승추세", "s1"], 0: ["횡보장", "s0"], "-1": ["하락추세", "s4"] }, pt = v => v ? sg(v, Math.abs(v)) : "0";
-  const row = (i, n, now, up, dn, v) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${n}</th><td class="txt">${now}</td><td class="txt mute wide">${up}</td><td class="txt mute wide">${dn}</td><td class="key ${v > 0 ? "up" : v < 0 ? "down" : ""}">${pt(v)}</td></tr>`;
-  const s = past("ndx", day.date), perf = i => pct(s.v[i] / s.v[0] - 1);
+  const G = day.regime; if (!G || G.g20 == null) return "";
+  const N = { 1: ["상승추세", "s1"], 0: ["횡보장", "s0"], "-1": ["하락추세", "s4"] }, pt = v => v ? sg(v, Math.abs(v)) : "0", slope = v => sg(v, Math.abs(v).toFixed(2) + "%");
+  const row = (i, n, now, t) => `<tr class="${i % 2 ? "" : "b"}"><th scope="row">${n}</th><td class="key">${now}</td><td class="txt mute">${t}</td></tr>`;
+  const s = past("ndx", day.date), Z = { 1: "상승추세", 5: "횡보장", 4: "하락추세" }, top = s ? Math.max(.25, ...s.sc.map(v => Math.abs(v || 0))) * 1.12 : .3;
+  const leg = f => `<p class="key4">${[["c1", "상승"], ["c5", "횡보"], ["c4", "하락"]].map(([c, n], i) => `<span><i style="background:var(--${c})"></i>${f(n, i)}</span>`).join("")}</p>`;
   return `<section><h2>NASDAQ Regime</h2>
-    <p class="verdict"><span class="badge ${N[G.st][1]}">${N[G.st][0]}</span>합계 ${pt(G.sum)}점, ${G.days}거래일째입니다.${G.nx == null ? "" : ` <b>${N[G.nx][0]}${G.nx ? "로" : "으로"} 바뀌는 중 (${G.run}/3일)</b>`} <span class="mute">+2 이상 상승추세, −2 이하 하락추세</span></p>
-    <div class="cols"><div><h3>QQQ &amp; Regime, Past Year${s ? ` <span class="mute">${perf(s.v.length - 1)}</span>` : ""}</h3>${lineChart("c-ndx", day.date, { k: "ndx", h: 230, strip: "rg", label: "최근 1년 QQQ 흐름과 국면", tip: (s, i) => `${pct(s.v[i] / s.v[0] - 1)}${s.sc[i] == null ? "" : `, ${{ 1: "상승추세", 5: "횡보장", 4: "하락추세" }[s.rg[i]]} (${pt(s.sc[i])}점)`}` })}
-      <p class="key4">${[["c1", "상승추세"], ["c5", "횡보장"], ["c4", "하락추세"]].map(([c, n]) => `<span><i style="background:var(--${c})"></i>${n}</span>`).join("")}</p></div>
-    <div><h3>Score Breakdown</h3><table class="sec"><thead><tr><th scope="col">지표</th><th scope="col" class="txt">지금</th><th scope="col" class="txt wide">+1</th><th scope="col" class="txt wide">−1</th><th scope="col">점수</th></tr></thead><tbody>
-      ${row(0, "이평선 (EMA)", `20일선 ${G.x20 ? "&gt;" : "&lt;"} 60일선<br>가격 ${G.p60 ? "&gt;" : "&lt;"} 60일선`, "둘 다 위", "둘 다 아래", G.ma)}
-      ${row(1, "공포탐욕", G.fgv.toFixed(1), "50 초과", "20 미만", G.fg)}${row(2, "VIX", G.vxv.toFixed(2), "13 미만", "22 초과", G.vx)}
-      <tr class="sum"><th scope="row">합계</th><td></td><td class="wide"></td><td class="wide"></td><td class="big">${pt(G.sum)}</td></tr></tbody></table>
-      ${G.odds ? `<h3 class="odds">Actual Regime at This Score <span class="mute">과거 합계 ${pt(G.sum)}점이던 ${G.odds[3].toLocaleString("en-US")}일</span></h3><div class="split" role="img" aria-label="상승 ${G.odds[0]}%, 횡보 ${G.odds[1]}%, 하락 ${G.odds[2]}%">${
-        [["c1", "상승"], ["c5", "횡보"], ["c4", "하락"]].map(([c, n], i) => `<i style="flex:${G.odds[i]};background:var(--${c})"></i>`).join("")}</div>
-      <p class="key4">${[["c1", "상승"], ["c5", "횡보"], ["c4", "하락"]].map(([c, n], i) => `<span><i style="background:var(--${c})"></i>${n} <b>${G.odds[i]}%</b></span>`).join("")}</p>` : ""}</div></div>
-    ${how("QQQ 종가의 20일·60일 지수이동평균, CNN 공포탐욕, VIX에 각각 +1, 0, −1점을 주고 더합니다. 이평선은 20일선과 가격이 모두 60일선 위면 +1, 모두 아래면 −1, 엇갈리면 0입니다.",
-      "새 국면은 3거래일 연속 확인된 뒤에 바뀝니다. 실제 국면은 그날 앞뒤 4개월의 추세선이 10% 넘게 올랐는지, 내렸는지로 나중에 정한 것입니다. 이 기준으로 2011~2026년의 뚜렷한 국면 22번 중 17번을 맞혔습니다.",
-      "점수가 높을수록 실제 상승 국면이던 비율이 높아지는 관계는 2011~2019년과 2020~2026년 모두에서 나타났지만, 비율 자체는 기간에 따라 차이가 있습니다. 앞으로의 확률이 아니라 과거 기록입니다. VIX가 오래 높은 상승장은 횡보장으로 나올 수 있습니다.")}</section>`;
+    <p class="verdict"><span class="badge ${N[G.st][1]}">${N[G.st][0]}${G.hint === 4 ? " 초기" : ""}</span>${G.days}거래일째${G.prev == null ? "" : `, 직전은 ${N[G.prev][0]}`}. ${G.hint ? `<b>${["", "상승 전환 조짐이 있습니다.", "하락 전환 조짐이 있습니다.", "하락세가 둔해지고 있습니다.", "20일선은 오르지만 60일선은 아직 확인 전입니다."][G.hint]}</b> ` : ""}<span class="mute">${{
+      1: G.hint === 4 ? "20일선이 다시 내려가면 횡보장" : "60일선 기울기가 +0.05% 아래로 내려오면 횡보장", 0: "60일선 기울기가 +0.10%를 넘거나 20일선 기울기가 +0.25%를 넘으면 상승추세, 60일선이 −0.10% 아래면 하락추세", "-1": "60일선 기울기가 0 위로 올라오면 횡보장" }[G.st]}</span></p>
+    <div class="cols"><div><h3>QQQ &amp; Regime, Past Year${s ? ` <span class="mute">${pct(s.v[s.v.length - 1] / s.v[0] - 1)}</span>` : ""}</h3>${lineChart("c-ndx", day.date, { k: "ndx", h: 230, strip: "rg", label: "최근 1년 QQQ 흐름과 국면", tip: (s, i) => `${pct(s.v[i] / s.v[0] - 1)}${s.sc[i] == null ? "" : `, ${Z[s.rg[i]]}`}` })}
+      ${leg(n => ({ 상승: "상승추세", 횡보: "횡보장", 하락: "하락추세" })[n])}</div>
+    <div><h3>60-Day EMA Slope <span class="mute">하루 변화율, %</span></h3>${lineChart("c-slope", day.date, { k: "rg", h: 190, dom: [-top, top], cut: .1, ticks: [.1, 0, -.1], label: "최근 1년 60일선 기울기", tip: (s, i) => `하루 ${slope(s.v[i])}, ${Z[s.rg[i]]}` })}
+      <h3 class="odds">Dips That Kept Falling <span class="mute">눌림목 뒤 20거래일 안에 7% 넘게 더 빠진 비율</span></h3><table class="sec knife"><tbody>${[1, 0, -1].map((k, i) => `<tr class="${k === G.st ? "b now" : ""}"><th scope="row">${N[k][0]}</th><td class="kb"><i style="width:${G.knife[i][0] * 1.6}%;background:var(--${["c1", "c5", "c4"][i]})"></i></td><td class="key">${G.knife[i][0]}%</td><td class="mute wide">${G.knife[i][1]}번 중</td></tr>`).join("")}</tbody></table></div></div>
+    <h3 class="odds">Details <span class="mute">20일선만 판단에 쓰고 나머지는 참고입니다</span></h3><table class="sec ref"><tbody>
+      ${row(0, "20일선 기울기", `${slope(G.g20)}`, "+0.25% 넘으면 상승 초기")}${G.y3 == null ? "" : row(1, "10Y 금리, 3개월", `${sg(G.y3, Math.round(Math.abs(G.y3) * 100))}bp`, G.y3 < 0 ? "내리는 중. 저점을 덜 깨던 환경" : "오르는 중. 저점을 더 깨던 환경")}${row(2, "가격 / 60일선", pct(G.px), G.px > 0 ? "60일선보다 위" : "60일선보다 아래")}
+      ${G.fgv == null ? "" : row(3, "공포탐욕", G.fgv.toFixed(1), "50 초과 탐욕, 20 미만 공포")}${G.vxv == null ? "" : row(4, "VIX", G.vxv.toFixed(2), "13 미만 안정, 22 초과 불안")}
+      ${row(5, "매매일지 점수", pt(G.sum), `이평선 ${pt(G.ma)}, 공포탐욕 ${pt(G.fg)}, VIX ${pt(G.vx)}`)}</tbody></table>
+    ${how("QQQ 60일 지수이동평균의 기울기(최근 3거래일, 하루 평균)로 판단합니다. +0.10%를 넘으면 상승추세로 들어가 +0.05% 아래에서 끝나고, −0.10% 아래면 하락추세로 들어가 0 위로 올라와야 끝납니다. 횡보장에서 20일선이 하루 0.25% 넘게 오르면 60일선을 기다리지 않고 상승추세 초기로 봅니다. 절반쯤 왔을 때 전환 조짐을 먼저 표시합니다.",
+      "하락추세에서는 떨어지는 칼날을 피하고, 횡보장에서는 눌림목을 찾고, 상승추세에서는 따라가기 위한 구분입니다. 2001년 이후 하락추세가 끝났다고 표시한 뒤 60거래일 안에 저점을 2% 넘게 다시 깬 경우는 19%였습니다. 그 전 3개월 동안 10년물 금리가 내렸으면 12%, 올랐으면 32%였습니다.",
+      "눌림목은 종가가 20일 평균보다 표준편차 1배 넘게 내려온 첫날입니다. 하락추세의 눌림목은 깊게 빠지는 경우가 많다는 뜻이지, 모두 손실로 끝났다는 뜻은 아닙니다. 횡보장 눌림목의 평균 수익은 0%에 가까웠습니다. 과거 기록이며 앞으로의 확률이 아닙니다.")}</section>`;
 }
 
 /* ------------------------------------------------------------ the big flow */

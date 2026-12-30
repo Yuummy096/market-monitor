@@ -96,14 +96,15 @@ def complete(day, rows, F, old, G=None):
         lines.update(dict(day["risk"]["say"]))
         tags = [f"위험선호 {m.TREND[day['risk']['st']]}"] + tags
     if G is not None:
-        day["regime"] = dict(st=int(G.st), sum=int(G["sum"]), days=int(G.days), nx=int(G.raw) if G.raw != G.st else None, run=int(G.run), odds=list(fl_.ODDS[int(G["sum"])]), ma=int(G.ma), fg=int(G.fg), vx=int(G.vx), x20=bool(G.e20 > G.e60),
-                             p60=bool(G.c > G.e60), fgv=num(G.FEAR_GREED, 1), vxv=num(G.VIX, 2))
-    elif old.get("regime"):
+        day["regime"] = dict(st=int(G.st), days=int(G.days), g=num(G.g * 100, 3), g20=num(G.g20 * 100, 3), hint=int(G.hint), prev=None if pd.isna(G.prev) else int(G.prev), y3=num(G.y3, 2),
+                             knife=[list(fl_.KNIFE[k]) for k in (1, 0, -1)], px=num(G.c / G.e60 - 1),
+                             fgv=num(G.FEAR_GREED, 1), vxv=num(G.VIX, 2), sum=int(G["sum"]), ma=int(G.ma), fg=int(G.fg), vx=int(G.vx))
+    elif "g20" in old.get("regime", {}):                      # not an older form
         day["regime"] = old["regime"]
     if day.get("regime"):
-        g, sg = day["regime"], lambda v: f"{v:+d}" if v else "0"
-        lines["국면"] = f"{fl_.REGIME[g['st']]} {g['days']}일째, 합계 {sg(g['sum'])}점 (이평선 {sg(g['ma'])}, 공포탐욕 {sg(g['fg'])}, VIX {sg(g['vx'])})" \
-            + (f". {fl_.REGIME[g['nx']]}{'로' if g['nx'] else '으로'} 바뀌는 중 {g['run']}/3일" if g.get("nx") is not None else "")
+        g = day["regime"]
+        lines["국면"] = f"{fl_.REGIME[g['st']]}{' 초기' if g['hint'] == 4 else ''} {g['days']}일째" + (f" (직전 {fl_.REGIME[g['prev']]})" if g["prev"] is not None else "") \
+            + f". QQQ 60일선 기울기 하루 {g['g']:+.2f}%" + (f", {fl_.HINT[g['hint']]}" if g["hint"] else "")
         tags = [fl_.REGIME[g["st"]]] + tags
     day["themes"] = [{**r, **{k: num(r[k], 6) for k in ("d1", "w1", "m1")}} for r in rows] or old.get("themes", [])
     if day["themes"]:
@@ -143,7 +144,7 @@ def save_day(days, day, live):
     """never replaces a day with a less complete version of itself; returns True if the session is new"""
     old = days.get(day["date"])
     if old:
-        size = lambda d: sum(filled(d.get(k, [])) for k in ("assets", "sectors", "funds", "liq", "risk", "themes", "regime"))
+        size = lambda d: sum(filled(d.get(k, [])) for k in ("assets", "sectors", "funds", "liq", "risk", "themes"))     # downloaded parts only
         if "risk" in old and size(day) < size(old):
             return False
         live = old["live"]
@@ -271,7 +272,7 @@ def update(xlsx=None, n=REBUILD):
         h = H[H.index <= us[-1]].iloc[-fl_.KEEP:]
         js(DATA / "history.js", "MM.hist", dict(d=[f"{d:%Y-%m-%d}" for d in h.index], st=[int(x) for x in fl_.states(H["risk"]).reindex(h.index)],
                                                 **{k: [num(v, 2 if k in fl_.HEDGE else 3) for v in h[k]] for k in h},
-                                                rg=[None if pd.isna(v) else int(v) for v in G["sum"].reindex(h.index)],
+                                                rg=[num(v * 100, 3) for v in G["g"].reindex(h.index)],
                                                 rs=[None if pd.isna(v) else int(v) for v in G["st"].reindex(h.index)],
                                                 ndx=[num(v) for v in (df["QQQ"] / df["QQQ"].dropna().iloc[-1]).reindex(h.index)]))
     except Exception as e:
