@@ -44,8 +44,8 @@ def call(api, token=None, head=None, **body):
             r = requests.post(API + PATH[api], json=body, timeout=(5, 20), headers={"Content-Type": "application/json;charset=UTF-8", "api-id": api,
                               **({"authorization": f"Bearer {token}"} if token else {}), **(head or {})})
         except requests.RequestException as e:
-            if k == 5:
-                raise Stop(f"키움 서버에 연결하지 못했습니다 ({type(e).__name__})") from None
+            if k == 3:
+                raise (RuntimeError if token else Stop)(f"키움 서버에 연결하지 못했습니다 ({type(e).__name__})") from None
             time.sleep(1 + k)
             continue
         try:
@@ -120,6 +120,8 @@ def refresh(K):
             return c, stock(tk, c, d)
         except RuntimeError as e:
             fails.append(f"{c}: {e}")
+            if len(fails) > 15:                                 # not a single stock any more
+                raise
             return c, {}
 
     def whole():
