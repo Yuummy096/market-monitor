@@ -7,6 +7,8 @@ Builds the website data. The site itself (index.html / style.css / app.js) is st
   python scripts/build.py --xlsx FILE --days 252  build past sessions from Daily_Market_Monitor.xlsx
   (publish.py calls update() with that workbook every time the PC script runs)
 
+The Korean tab (data/kr.js) is rebuilt by kr.py in the same run.
+
 Published per day: changes (1D/1W/1M/1Y), z-scores, risk appetite, sector trends, ETF net flows, theme money, Fed
 liquidity, takeaways. data/history.js holds the lines of the charts (ratios and correlations only). Price levels are kept for the latest session only (data/latest.js); raw price history is never written.
 HY and IG spreads stay in the Excel file only: ICE BofA data may not be republished.
@@ -19,6 +21,7 @@ import pandas as pd
 import requests
 
 import flow as fl_
+import kr
 import monitor as m
 import themes as th
 
@@ -289,6 +292,10 @@ def update(xlsx=None, n=REBUILD):
     if write_days(days) or {k: old.get(k) for k in now} != now or "at" not in old:   # time stamp moves only when the data did
         js(p, "MM.latest", {**now, "at": f"{pd.Timestamp.now(tz='Asia/Seoul'):%Y-%m-%dT%H:%M}"})
     write_index(days)
+    try:
+        print(f"  Korean session {kr.update()['days'][-1]['d']}")
+    except Exception as e:                                      # the US pages must not wait for the Korean tab
+        print(f"  ⚠ Korean tab: {str(e)[:100]}")
     print(f"  latest session {day['date']}{' (new)' if new else ''} | {len(days)} sessions on the site")
     if new and not xlsx:
         telegram(out)

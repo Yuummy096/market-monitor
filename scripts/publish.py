@@ -5,7 +5,7 @@ PC → website. update_monitor.py calls this after every run; it can also be sta
   python publish.py --setup         save the GitHub key (first time: also uploads the site code and the full history)
   python publish.py --code          rebuild the full history as well
 
-Site code changed on this PC is uploaded too; code edited on github.com is brought back to the PC. index.html is never touched.
+Site code changed on this PC is uploaded too; code edited on github.com is brought back to the PC. index.html is never touched, and data/private (Kiwoom flows) is never uploaded.
 
 One commit per run through GitHub's API (no git needed). A commit starts the "Daily update" workflow, which puts the
 site online about a minute later. The key is kept outside OneDrive and is never printed or uploaded.
@@ -22,7 +22,8 @@ REPO, BRANCH = "yuummy096/market-monitor", "main"
 API = os.environ.get("MM_GITHUB_API", "https://api.github.com")
 ROOT = Path(__file__).resolve().parent.parent
 KEY = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "MarketMonitor" / "github_token.txt"
-CODE = ["app.js", "style.css", "README.md", "requirements.txt", "scripts/build.py", "scripts/monitor.py", "scripts/flow.py", "scripts/themes.py", "scripts/publish.py"]
+CODE = ["app.js", "style.css", "README.md", "requirements.txt", "scripts/build.py", "scripts/monitor.py", "scripts/flow.py", "scripts/themes.py", "scripts/kr.py", "scripts/kiwoom.py", "scripts/publish.py"]
+NO_REDO = {"scripts/publish.py", "scripts/kr.py", "scripts/kiwoom.py"}   # a change here does not touch the US history
 SEEN = KEY.parent / "site_code.json"                            # code versions after the last sync → tells which side changed
 NEW_KEY = ("https://github.com/settings/personal-access-tokens/new?name=market-monitor-pc&description=PC+to+website"
            "&target_name=yuummy096&expires_in=365&contents=write")
@@ -92,15 +93,16 @@ def publish(key, xlsx, code=False):
                 print(f"  ⚠ {f}: PC와 GitHub에서 모두 바뀌어 GitHub 버전을 그대로 둡니다")
         else:
             send.append(f)
-    code = code or any(f.startswith("scripts/") and f != "scripts/publish.py" for f in send)   # calculations changed → redo the history
+    code = code or any(f.startswith("scripts/") and f not in NO_REDO for f in send)   # calculations changed → redo the history
     for path, s in online.items():                              # start from what is online (the cloud run may have added days)
         p = ROOT / path
-        if path.startswith("data/") and path.endswith(".js") and ".." not in path and not (p.exists() and sha(body(p)) == s):
+        if path.startswith("data/") and path.endswith(".js") and ".." not in path and "private" not in path and not (p.exists() and sha(body(p)) == s):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(base64.b64decode(call("GET", f"/git/blobs/{s}", key)["content"]))
     build.update(xlsx, 260 if code else build.REBUILD)
 
-    data = [p.relative_to(ROOT).as_posix() for p in [build.DATA / "index.js", build.DATA / "latest.js", build.DATA / "history.js", *sorted(build.DAYS.glob("*.js"))]]
+    data = [p.relative_to(ROOT).as_posix() for p in [build.DATA / "index.js", build.DATA / "latest.js", build.DATA / "history.js", build.DATA / "kr.js", *sorted(build.DAYS.glob("*.js"))]]
+    data = [f for f in data if (ROOT / f).exists() and "private" not in f]
     todo = [f for f in data + send if sha(body(ROOT / f)) != online.get(f)]
     done = lambda: SEEN.write_text(json.dumps({f: seen[f] if f in clash else sha(body(ROOT / f)) for f in CODE})) if KEY.exists() else None
     if not todo:

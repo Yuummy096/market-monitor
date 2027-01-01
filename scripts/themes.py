@@ -61,19 +61,21 @@ def fetch(start, deadline=20):
     return C[C.SPY.notna()], V.reindex(C.index[C.SPY.notna()])
 
 
-def panel(C, V):
-    """every measure for all sessions at once: {name: DataFrame(date × theme)}, stock-level money and strength"""
-    st = [t for t in C if t != "SPY"]
+def panel(C, V, themes=None, bench="SPY", mintv=MINTV):
+    """every measure for all sessions at once: {name: DataFrame(date × theme)}, stock-level money and strength
+    (kr.py uses it for Korean themes against KOSPI)"""
+    themes = themes or THEMES
+    st = [t for t in C if t != bench]
     TV = (C * V)[st]
     TV = TV.where(TV > 0)
     base = TV.shift(1).rolling(20, min_periods=15).median()
-    ok = (base > MINTV) & TV.notna()
+    ok = (base > mintv) & TV.notna()
     money = (TV / base).where(ok)
     money = money.div(money.median(axis=1), axis=0)
     R = C.pct_change(fill_method=None)
-    xs = R[st].sub(R.SPY, axis=0).where(ok)
+    xs = R[st].sub(R[bench], axis=0).where(ok)
     inn = (money >= STOCK) & (xs > 0)
-    T = {k: [t for t in v if t in st] for k, v in THEMES.items()}
+    T = {k: [t for t in v if t in st] for k, v in themes.items()}
     th = lambda f: pd.DataFrame({k: f(v) for k, v in T.items()})
     n = th(lambda v: ok[v].sum(axis=1))
     live = n >= 3
@@ -85,10 +87,11 @@ def panel(C, V):
     P["sig"] = (P["x"] >= MONEY) & (P["d1"] > XS) & (P["k"] >= HALF * n) & live
     P["day"] = P["sig"].rolling(5, min_periods=1).sum()
     P["hot"] = P["w1"] / (P["d1"].rolling(60, min_periods=30).std() * 5 ** 0.5) > HOT
+    P["money"] = money
     return P, money.where(inn), xs
 
 
-def table(P, inn, d):
+def table(P, inn, d, themes=None):
     """themes of session d, most money first"""
     if d not in P["x"].index:
         return []
@@ -96,7 +99,7 @@ def table(P, inn, d):
     for k in P["x"].columns[P["x"].loc[d].notna()]:
         g = lambda c: P[c].at[d, k]
         s = P["lvl"][k].loc[:d].dropna()
-        lead = inn.loc[d].reindex(THEMES[k]).dropna().sort_values(ascending=False)
+        lead = inn.loc[d].reindex((themes or THEMES)[k]).dropna().sort_values(ascending=False)
         out.append(dict(n=k, x=round(float(g("x")), 2), d1=float(g("d1")), k=int(g("k")), of=int(g("n")), w1=float(g("w1")), m1=float(g("m1")),
                         st=(m.trend(s.map(math.log)) or {}).get("st", 0), tv=round(float(g("tv"))), day=int(g("day")) if g("sig") else 0,
                         hot=bool(g("hot")), top=list(lead.index[:3])))
