@@ -196,12 +196,12 @@ def daily(quiet=False):
     """refresh, then hand the message to update_monitor.py (one message per session, again only when the flows were missing before)"""
     p = build.DATA / "kr.js"
     try:
-        K = kr.update() if not p.exists() or time.time() - p.stat().st_mtime > 1800 else build.read(p)
+        K = kr.update() if not p.exists() or time.time() - p.stat().st_mtime > 1800 else kr.load()
     except Exception as e:
         print(f"  ⚠ Korean prices: {str(e)[:120]}")
         if not p.exists():
             return
-        K = build.read(p)
+        K = kr.load()
     d, F = K["days"][-1]["d"], None
     if not KEY.exists():
         print("  Korean flows: no Kiwoom key yet (run kiwoom_setup.bat once)")
@@ -244,7 +244,7 @@ def setup():
     for name in MKT:
         v = market(tk, name, x)
         print(f"  {name} {x}: " + ("자료 없음" if not v else f"외국인 {v[0]:+,}억, 기관 {v[1]:+,}억, 개인 {v[2]:+,}억"))
-    print("\n국내 수급을 처음 받는 중입니다. 2분쯤 걸립니다...")
+    print("\n국내 수급을 받는 중입니다. 3분쯤 걸립니다...")
     daily(quiet=True)
     print("\n끝났습니다. 이제 매일 아침 실행 때 수급이 같이 갱신됩니다. 국내주식_수급.html을 열면 볼 수 있습니다.")
 

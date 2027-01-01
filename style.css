@@ -113,6 +113,7 @@ td.viz { width: 20%; }
 .foot { color: var(--soft); font-size: 13px; margin: 10px 0 0; max-width: 70ch; }
 
 /* archive */
+.seg { display: inline-flex; gap: 0; margin: 6px 0 16px; border: 1px solid var(--axis); border-radius: 4px; overflow: hidden; } .seg a { padding: 8px 20px; border: 0; font-weight: 600; } .seg a + a { border-left: 1px solid var(--axis); } .seg a[aria-current] { background: var(--ink); color: var(--page); } .seg a:focus-visible { outline-offset: -3px; }
 .page h1 { font-size: clamp(32px, 4.6vw, 48px); margin: 30px 0 10px; }
 .page > p { color: var(--soft); max-width: 68ch; margin: 0; }
 .filters { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 8px; align-items: end; }

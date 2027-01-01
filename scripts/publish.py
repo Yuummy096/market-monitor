@@ -101,7 +101,7 @@ def publish(key, xlsx, code=False):
             p.write_bytes(base64.b64decode(call("GET", f"/git/blobs/{s}", key)["content"]))
     build.update(xlsx, 260 if code else build.REBUILD)
 
-    data = [p.relative_to(ROOT).as_posix() for p in [build.DATA / "index.js", build.DATA / "latest.js", build.DATA / "history.js", build.DATA / "kr.js", *sorted(build.DAYS.glob("*.js"))]]
+    data = [p.relative_to(ROOT).as_posix() for p in [build.DATA / "index.js", build.DATA / "latest.js", build.DATA / "history.js", build.DATA / "kr.js", *sorted(build.DAYS.glob("*.js")), *sorted((build.DATA / "kr").glob("*.js"))]]
     data = [f for f in data if (ROOT / f).exists() and "private" not in f]
     todo = [f for f in data + send if sha(body(ROOT / f)) != online.get(f)]
     done = lambda: SEEN.write_text(json.dumps({f: seen[f] if f in clash else sha(body(ROOT / f)) for f in CODE})) if KEY.exists() else None

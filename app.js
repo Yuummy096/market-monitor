@@ -1,5 +1,5 @@
 /* Static viewer. Data files call MM.index / MM.latest / MM.notes / MM.hist / MM.month, so no server or build step is needed. */
-const MM = { idx: [], lat: null, nts: [], days: {}, his: null, k: null, f: null, kr: x => (MM.k = x), flow: x => (MM.f = x),
+const MM = { idx: [], lat: null, nts: [], days: {}, his: null, k: null, f: null, kr: x => (MM.k = x), kd: {}, krm: x => x.forEach(d => (MM.kd[d.d] = d)), flow: x => (MM.f = x),
   hist: x => (MM.his = x), index: x => (MM.idx = x), latest: x => (MM.lat = x), notes: x => (MM.nts = x), month: x => x.forEach(d => (MM.days[d.date] = d)) };
 const $ = s => document.querySelector(s), main = $("#main");
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -223,32 +223,37 @@ async function showDay(d) {
 }
 
 /* ------------------------------------------------------------ archive */
-let q = "", mon = "";
-function showArchive() {
-  const months = [...new Set(MM.idx.map(x => x.d.slice(0, 7)))], live = MM.idx.filter(x => x.live).at(-1);
-  main.innerHTML = `<div class="page"><h1>지난 기록</h1><p>${live ? `${long(live.d)}부터 매일 아침 자동으로 작성됩니다. 그 이전은` : "사이트를 만들기 전 기록은"} 과거 가격 데이터로 같은 기준에 따라 소급 작성했습니다.</p>
-    <div class="filters"><label>섹터, 제목, 날짜로 찾기<input id="q" type="search" placeholder="예: 양자컴퓨터, 에너지 유출, 급락, 2026-11" value="${esc(q)}"></label>
-    <label>월<select id="mon"><option value="">전체 기간</option>${months.map(m => `<option value="${m}" ${m === mon ? "selected" : ""}>${dt(m + "-01", { month: "long", year: "numeric" })}</option>`).join("")}</select></label></div>
-    <p class="count" id="count" role="status"></p>
-    <table class="arch"><thead><tr><th scope="col">거래일</th><th scope="col">요약</th><th scope="col" class="n">S&amp;P 500</th><th scope="col" class="n">Fear &amp; Greed</th><th scope="col">ETF 유입 (1개월)</th><th scope="col">ETF 유출 (1개월)</th></tr></thead><tbody id="rows"></tbody></table></div>`;
+const AR = { us: { q: "", mon: "" }, kr: { q: "", mon: "" } };
+async function showArchive(mk) {
+  const kr = mk === "kr", st = AR[mk]; if (kr) await krIndex();
+  const idx = kr ? MM.k.idx : MM.idx, months = [...new Set(idx.map(x => x.d.slice(0, 7)))];
+  const live = kr ? (idx.some(x => x.d >= MM.k.live) ? MM.k.live : null) : (MM.idx.filter(x => x.live).at(-1) || {}).d;
   const noted = new Set(MM.nts.map(n => n.d)), names = a => a.map(t => SEC[t] || t).join(", ");
+  const cols = kr ? ["KOSPI", "KOSDAQ", "돈이 몰린 테마", "1개월 강한 테마"] : ["S&amp;P 500", "Fear &amp; Greed", "ETF 유입 (1개월)", "ETF 유출 (1개월)"];
+  main.innerHTML = `<div class="page"><h1>지난 기록</h1>
+    <nav class="seg" aria-label="시장">${[["us", "미국주식", "#/archive"], ["kr", "국내주식", "#/archive/kr"]].map(([k, n, h]) => `<a href="${h}" ${k === mk ? 'aria-current="page"' : ""}>${n}</a>`).join("")}</nav>
+    <p>${live ? `${long(live)}부터 매일 아침 자동으로 작성됩니다. 그 이전은` : "자동 작성을 시작하기 전 기록은"} 과거 가격 데이터로 같은 기준에 따라 소급 작성했습니다.${kr ? " 국내 테마와 종목은 지금 목록을 과거에도 그대로 적용했습니다." : ""}</p>
+    <div class="filters"><label>${kr ? "테마, 제목, 날짜로 찾기" : "섹터, 제목, 날짜로 찾기"}<input id="q" type="search" placeholder="${kr ? "예: 사이버보안, 방산, 급락, 2026-11" : "예: 양자컴퓨터, 에너지 유출, 급락, 2026-11"}" value="${esc(st.q)}"></label>
+    <label>월<select id="mon"><option value="">전체 기간</option>${months.map(m => `<option value="${m}" ${m === st.mon ? "selected" : ""}>${dt(m + "-01", { month: "long", year: "numeric" })}</option>`).join("")}</select></label></div>
+    <p class="count" id="count" role="status"></p>
+    <table class="arch ${mk}"><thead><tr><th scope="col">거래일</th><th scope="col">요약</th><th scope="col" class="n">${cols[0]}</th><th scope="col" class="n">${cols[1]}</th><th scope="col">${cols[2]}</th><th scope="col">${cols[3]}</th></tr></thead><tbody id="rows"></tbody></table></div>`;
   const draw = () => {
-    const w = q.trim().toLowerCase().split(/\s+/).filter(Boolean), dir = w.find(k => k === "유입" || k === "유출");
-    const text = x => {                                            // "에너지 유출" looks only at sectors with an outflow
-      const s = dir ? (dir === "유입" ? x.i : x.o) : [...x.i, ...x.o];
-      return [x.d, long(x.d), dir ? (s.length ? dir : "") : [x.h, ...x.t].join(" "), ...s, names(s), noted.has(x.d) ? "노트" : ""].join(" ").toLowerCase();
+    const w = st.q.trim().toLowerCase().split(/\s+/).filter(Boolean), dir = kr ? null : w.find(k => k === "유입" || k === "유출");
+    const text = x => {                                            // US: "에너지 유출" looks only at sectors with an outflow
+      const s = kr ? [...x.f, ...x.s] : dir ? (dir === "유입" ? x.i : x.o) : [...x.i, ...x.o];
+      return [x.d, long(x.d), dir ? (s.length ? dir : "") : [x.h, ...x.t].join(" "), ...s, kr ? "" : names(s), noted.has(x.d) ? "노트" : ""].join(" ").toLowerCase();
     };
-    const hit = MM.idx.filter(x => (!mon || x.d.startsWith(mon)) && (t => w.every(k => t.includes(k)))(text(x)));
-    $("#count").textContent = hit.length ? `${hit.length}거래일` : "맞는 거래일이 없습니다. 섹터 이름으로 찾거나 월 선택을 해제해 보세요.";
+    const hit = idx.filter(x => (!st.mon || x.d.startsWith(st.mon)) && (t => w.every(k => t.includes(k)))(text(x)));
+    $("#count").textContent = hit.length ? `${hit.length}거래일` : `맞는 거래일이 없습니다. ${kr ? "테마" : "섹터"} 이름으로 찾거나 월 선택을 해제해 보세요.`;
     $("#rows").innerHTML = hit.map((x, i) => `<tr class="${i % 2 ? "" : "b"}"><td class="date">${dt(x.d, { weekday: "short", day: "numeric", month: "numeric", year: "2-digit" })}</td>
-      <td class="head"><a href="#/${x.d}">${esc(x.h)}</a>${x.t.length ? `<span>, ${minus(x.t.join(", "))}</span>` : ""}${noted.has(x.d) ? " <b>(노트)</b>" : ""}</td>
-      <td class="n ${cls(x.spx, "%")}">${chg(x.spx, "%")}</td><td class="n fg">${x.fg ?? "–"}</td>
-      <td class="fl" data-l="ETF 유입">${names(x.i)}</td><td class="fl" data-l="ETF 유출">${names(x.o)}</td></tr>`).join("");
+      <td class="head"><a href="#/${kr ? "kr/" : ""}${x.d}">${esc(x.h)}</a>${x.t.length ? `<span>, ${minus(x.t.join(", "))}</span>` : ""}${!kr && noted.has(x.d) ? " <b>(노트)</b>" : ""}</td>
+      ${kr ? `<td class="n ${cls(x.k, "%")}">${chg(x.k, "%")}</td><td class="n ${cls(x.q, "%")}">${chg(x.q, "%")}</td><td class="fl" data-l="몰린 테마">${esc(x.f.join(", "))}</td><td class="fl" data-l="1개월 강세">${esc(x.s.join(", "))}</td>`
+        : `<td class="n ${cls(x.spx, "%")}">${chg(x.spx, "%")}</td><td class="n fg">${x.fg ?? "–"}</td><td class="fl" data-l="ETF 유입">${names(x.i)}</td><td class="fl" data-l="ETF 유출">${names(x.o)}</td>`}</tr>`).join("");
   };
-  $("#q").oninput = e => { q = e.target.value; draw(); };
-  $("#mon").onchange = e => { mon = e.target.value; draw(); };
+  $("#q").oninput = e => { st.q = e.target.value; draw(); };
+  $("#mon").onchange = e => { st.mon = e.target.value; draw(); };
   draw();
-  document.title = "지난 기록 | Daily Market Monitor";
+  document.title = `지난 기록, ${kr ? "국내주식" : "미국주식"} | Daily Market Monitor`;
 }
 
 /* ------------------------------------------------------------ notes */
@@ -277,7 +282,7 @@ function net(x, d, k, n = KR.p) {                                   // net buyin
   return days.length < n || days.at(-1) !== d ? null : days.reduce((s, y) => s + x[y][k], 0);
 }
 const inst = (c, d, k, n) => { const v = MM.f && net(MM.f.s[c], d, WHO[k], n); return v == null ? null : v / 100; };          // ₩mn → 억
-const sumOf = (cs, d, k) => { const v = cs.map(c => inst(c, d, k)).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
+const sumOf = (cs, d, k) => { const v = cs.map(c => inst(c, d, k)).filter(x => x != null); return v.length && v.length >= .8 * cs.length ? v.reduce((a, b) => a + b, 0) : null; };
 const wcell = (v, c = "") => `<td class="${v == null ? "mute" : Math.abs(v) < .05 ? "" : v > 0 ? "up" : "down"} ${c}">${v == null ? "–" : won(v)}</td>`;
 const xbar = (x, on) => `<span class="mbar" aria-hidden="true"><i class="${on ? "on" : ""}" style="width:${Math.min(x / 5, 1) * 100}%"></i><u></u></span>`;
 const pick = () => `<span class="pick" role="group" aria-label="수급 기간">${[1, 5, 20].map(n => `<button type="button" data-p="${n}" aria-pressed="${n === KR.p}">${n}일</button>`).join("")}</span>`;
@@ -301,19 +306,19 @@ function krFlows(D) {
 function krThemes(D) {
   const T = D.t, K = MM.k, TOP = 10, F = onPC && MM.f, fh = F ? `<th scope="col">외국인 ${KR.p}일</th><th scope="col">기관 ${KR.p}일</th>` : '<th scope="col" class="st wide xw">돈이 몰린 종목</th>';
   const rows = T.map((t, i) => {
-    const open = KR.open.has(t.n), cs = K.themes[t.n].filter(c => D.s[c]).sort((a, b) => (D.s[b][0] || 0) - (D.s[a][0] || 0)), more = i >= TOP && !t.day && !KR.allT ? " more" : "";
+    const open = KR.open.has(t.n), cs = (K.themes[t.n] || []).filter(c => D.s[c]).sort((a, b) => (D.s[b][0] || 0) - (D.s[a][0] || 0)), more = i >= TOP && !t.day && !KR.allT ? " more" : "";
     return `<tr class="${i % 2 ? "" : "b"}${more}"><th scope="row"><button type="button" class="xp" data-t="${esc(t.n)}" aria-expanded="${open}"><i aria-hidden="true"></i>${esc(t.n)}</button></th>
       <td class="${t.day ? "key" : ""}">${t.x.toFixed(1)}배</td><td class="viz wide">${xbar(t.x, t.day)}</td>${cell(t.d1, "%")}${plain(t.w1).replace("<td", '<td class="wide"')}${plain(t.m1)}<td>${t.k}/${t.of}</td>
       <td class="st">${t.day ? `<span class="badge sig">${t.day === 1 ? "첫날" : t.day + "일째"}</span>${t.hot ? '<span class="badge s4 hot">과열</span>' : ""}` : ""}</td>${state(t).replace('class="st"', 'class="st wide"')}
-      ${F ? wcell(sumOf(K.themes[t.n], D.d, "f")) + wcell(sumOf(K.themes[t.n], D.d, "i")) : `<td class="st wide xw mute">${t.top.map(esc).join(", ")}</td>`}</tr>${
+      ${F ? wcell(sumOf(K.themes[t.n] || [], D.d, "f")) + wcell(sumOf(K.themes[t.n] || [], D.d, "i")) : `<td class="st wide xw mute">${t.top.map(esc).join(", ")}</td>`}</tr>${
       open ? cs.map(c => { const s = D.s[c]; return `<tr class="sub${more}"><th scope="row">${esc(K.names[c])}</th><td>${s[0] == null ? "–" : s[0].toFixed(1) + "배"}</td><td class="viz wide">${s[0] == null ? "" : xbar(s[0], s[0] >= 1.5)}</td>${cell(s[1], "%")}${plain(s[2]).replace("<td", '<td class="wide"')}${plain(s[3])}<td></td><td></td><td class="wide"></td>${
         F ? wcell(inst(c, D.d, "f")) + wcell(inst(c, D.d, "i")) : '<td class="wide xw"></td>'}</tr>`; }).join("") : ""}`; }).join("");
   return `<section><h2>Theme Money ${F ? pick() : ""}</h2><div class="scroll"><table class="sec krt"><thead><tr><th scope="col">테마 <span class="mute">(누르면 종목)</span></th><th scope="col">몰림</th><th scope="col" class="wide"></th><th scope="col">1D</th><th scope="col" class="wide">1W</th><th scope="col">1M</th><th scope="col">종목</th><th scope="col" class="st">신호</th><th scope="col" class="st wide">흐름</th>${fh}</tr></thead><tbody>
     <tr class="ref"><th scope="row">KOSPI</th><td></td><td class="wide"></td>${cell(D.b[0], "%")}${plain(D.b[1]).replace("<td", '<td class="wide"')}${plain(D.b[2])}<td></td><td></td><td class="wide"></td>${F ? "<td></td><td></td>" : '<td class="wide xw"></td>'}</tr>${rows}</tbody></table></div>
     ${T.some((t, i) => i >= TOP && !t.day) ? `<button class="krmore" type="button" data-m="allT">${KR.allT ? "접기" : `전체 ${T.length}개 테마 보기`}</button>` : ""}
     ${how("몰림은 종목별 거래대금을 직전 20일 중간값과 비교해 평균한 뒤, 그날 시장 전체의 증감을 뺀 배수입니다. 1.0배가 평소 수준이고 막대의 세로선이 1.5배입니다. 1D, 1W, 1M은 종목을 같은 비중으로 담았을 때의 수익률이며, 미국 탭과 달리 지수를 빼지 않은 값입니다. 종목은 평소보다 거래대금이 늘면서 KOSPI보다 오른 종목 수입니다.",
-      "1.5배 이상 몰리고, KOSPI보다 1%p 넘게 오르고, 절반 이상의 종목이 동참하면 신호가 켜집니다. 흐름은 KOSPI 대비 성과입니다. 강세는 1개월과 3개월 모두 앞섬, 회복은 3개월은 뒤처졌지만 1개월은 앞섬, 둔화는 그 반대, 약세는 둘 다 뒤처진 상태이고, 5거래일 연속 확인된 뒤에 바뀝니다. 하루 평균 거래대금이 50억 원에 못 미치는 종목은 몰림 계산에서 뺍니다.",
-      "매수 신호가 아닙니다. 2021년 이후 2,351번의 신호를 다음 날 시가에 샀다면 그 테마의 평소 성과보다 1거래일 뒤 0.2%p, 10거래일 뒤 0.1%p 낮았고(KOSPI 대비), 과열이 붙은 175번은 10거래일 뒤 1.2%p 낮았습니다. 지금 돈이 어디에 몰렸는지를 보는 용도입니다.")}</section>`;
+      "1.5배 이상 몰리고, KOSPI보다 1%p 넘게 오르고, 절반 이상의 종목이 동참하면 신호가 켜집니다. 흐름은 KOSPI 대비 성과입니다. 강세는 1개월과 3개월 모두 앞섬, 회복은 3개월은 뒤처졌지만 1개월은 앞섬, 둔화는 그 반대, 약세는 둘 다 뒤처진 상태이고, 5거래일 연속 확인된 뒤에 바뀝니다. 하루 거래대금이 보통 20억 원에 못 미치는 종목은 몰림 계산에서 빼고 –로 표시합니다.",
+      "매수 신호가 아닙니다. 2021년 이후 2,651번의 신호를 다음 날 시가에 샀다면, KOSPI 대비 성과가 그 테마의 평소보다 1거래일 뒤 0.2%p 낮고 10거래일 뒤 0.1%p 높아 사실상 차이가 없었습니다. 과열이 붙은 179번은 10거래일 뒤 0.9%p 낮았습니다. 지금 돈이 어디에 몰렸는지를 보는 용도입니다.")}</section>`;
 }
 
 function krEtfs(D) {
@@ -328,21 +333,23 @@ function krEtfs(D) {
 }
 
 function drawKr() {
-  const K = MM.k, j = K.days.findIndex(x => x.d === KR.d), D = K.days[j], newest = j === K.days.length - 1, lv = newest ? K.last : null, at = newest && K.at ? new Date(K.at + "+09:00") : null;
+  const K = MM.k, j = K.idx.findIndex(x => x.d === KR.d), D = MM.kd[KR.d], newest = j === 0, lv = newest ? K.last : null, at = newest && K.at ? new Date(K.at + "+09:00") : null;
   const step = (x, p) => `<a class="step" ${x ? `href="#/kr/${x.d}" aria-label="${p ? "이전" : "다음"} 거래일, ${long(x.d)}"` : 'aria-disabled="true"'}>${arrow(p)}</a>`;
-  main.innerHTML = `<div class="session">${step(K.days[j - 1], 1)}${step(K.days[j + 1], 0)}<span><time datetime="${D.d}">${long(D.d)}</time> 국내장 마감 기준${at ? `<span class="at">${at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} 업데이트</span>` : ""}</span></div>
+  main.innerHTML = `<div class="session">${step(K.idx[j + 1], 1)}${step(K.idx[j - 1], 0)}<span><time datetime="${D.d}">${long(D.d)}</time> 국내장 마감 기준${at ? `<span class="at">${at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} 업데이트</span>` : ""}</span></div>
     <h1>${esc(D.head[0])}</h1><p class="lead">${minus(D.head[1])}</p>
     <section class="first krf"><h2>Main Assets</h2><div class="cols"><div>${assetTable(D.a.filter(a => a.g !== "Large Caps"), lv)}</div><div>${assetTable(D.a.filter(a => a.g === "Large Caps"), lv)}</div></div>
       ${how("σ는 하루 변동이 평소(직전 60거래일)보다 얼마나 컸는지를 나타냅니다. ±2σ를 넘으면 이례적인 움직임입니다. 1W는 5거래일, 1M은 21거래일 전과 비교합니다. USD/KRW는 서울 외환시장 마감(오후 3시 30분) 무렵의 값이라 공식 종가와 조금 다를 수 있습니다.")}</section>
     <h2 class="sum2">Key Summary</h2><dl class="brief">${D.lines.map(([b, t]) => `<div><dt>${esc(b)}</dt><dd>${minus(t)}</dd></div>`).join("")}</dl>
-    <div class="parts">${krFlows(D)}${krThemes(D)}${krEtfs(D)}</div>
-    <p class="foot">최근 ${K.days.length}거래일까지 화살표로 넘겨 볼 수 있습니다. 가격과 거래대금은 한국거래소 정규장 기준이며 넥스트레이드(NXT) 거래는 들어 있지 않습니다.</p>`;
+    <div class="parts">${krFlows(D)}${D.t.length ? krThemes(D) + krEtfs(D) : '<section><h2>Theme Money</h2><p class="foot">이 날은 받은 거래량 자료에 오류가 있어 테마와 ETF 표를 만들지 않았습니다.</p></section>'}</div>
+    <p class="foot">${D.d < K.live ? "이 날의 기록은 국내주식 탭을 만들기 전이라, 지금의 테마와 종목 목록을 그 날짜까지의 가격에 적용해 소급 작성했습니다. " : ""}가격과 거래대금은 한국거래소 정규장 기준이며 넥스트레이드(NXT) 거래는 들어 있지 않습니다.</p>`;
 }
+const krIndex = async () => { if (!MM.k) await load("data/kr.js"); };
 async function showKr(d) {
-  if (!MM.k) await load("data/kr.js");
+  await krIndex();
   if (onPC && !MM.f) await load("data/private/flow.js").catch(() => 0);
-  KR.d = d || MM.k.days.at(-1).d;
-  if (!MM.k.days.some(x => x.d === KR.d)) return message("이 날짜의 국내 기록이 없습니다", `휴장일이거나 최근 ${MM.k.days.length}거래일을 벗어난 날짜입니다(${esc(KR.d)}).`, "#/kr", "최근 거래일 보기");
+  KR.d = d || MM.k.idx[0].d;
+  if (!MM.k.idx.some(x => x.d === KR.d)) return message("이 날짜의 국내 기록이 없습니다", `국내장이 휴장했거나 기록 범위를 벗어난 날짜입니다(${esc(KR.d)}).`, "#/archive/kr", "지난 기록 보기");
+  if (!MM.kd[KR.d]) await load(`data/kr/${KR.d.slice(0, 7)}.js`);
   Object.keys(charts).forEach(k => delete charts[k]);
   drawKr();
   document.title = `국내주식, ${dt(KR.d, { day: "numeric", month: "long", year: "numeric" })} | Daily Market Monitor`;
@@ -362,10 +369,11 @@ let first = true;
 async function route() {
   const p = location.hash.replace(/^#\/?/, "");
   if (p === "main") return;
-  const kr = p === "kr" || p.startsWith("kr/"), tab = kr ? "kr" : p === "archive" || p === "notes" ? p : p && MM.idx[0] && p !== MM.idx[0].d ? "archive" : "today";
+  const kr = p === "kr" || p.startsWith("kr/"), arc = p === "archive" || p === "archive/kr"; if (kr) await krIndex().catch(() => 0);
+  const tab = kr ? (MM.k && p.length > 3 && p.slice(3) !== MM.k.idx[0].d ? "archive" : "kr") : arc ? "archive" : p === "notes" ? p : p && MM.idx[0] && p !== MM.idx[0].d ? "archive" : "today";
   document.querySelectorAll("[data-nav]").forEach(a => a.dataset.nav === tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   try {
-    if (kr) await showKr(p.slice(3)); else if (p === "archive") showArchive(); else if (p === "notes") showNotes();
+    if (kr) await showKr(p.slice(3)); else if (arc) await showArchive(p === "archive" ? "us" : "kr"); else if (p === "notes") showNotes();
     else if (!MM.idx.length) message("아직 기록이 없습니다", "다음 자동 업데이트 후 첫 브리프가 올라옵니다.", "#/notes", "노트 보기");
     else await showDay(p || MM.idx[0].d);
   } catch (e) { message("데이터를 불러오지 못했습니다", "인터넷 연결을 확인한 뒤 새로고침해 주세요.", "#/archive", "지난 기록 보기"); }
